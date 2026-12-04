@@ -1,0 +1,120 @@
+import { ChangeDetectionStrategy, Component, inject, output, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { ApiService, Config } from './api.service';
+
+interface ProviderDraft { api_key: string; model: string; base_url: string }
+const emptyServer = () => ({ label: '', host: '', port: '22', user: '', password: '', sudo_password: '', key_path: '', vmid: '', tags: '' });
+
+@Component({
+  selector: 'app-config',
+  imports: [FormsModule],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './config.html',
+})
+export class ConfigPage {
+  private api = inject(ApiService);
+  changed = output<void>();
+  close = output<void>();
+
+  cfg = signal<Config | null>(null);
+  msg = signal<{ ok: boolean; text: string } | null>(null);
+  busy = signal(false);
+
+  // form drafts (mutable objects bound with ngModel)
+  pdraft: Record<string, ProviderDraft> = {};
+  ollama = { host: '', model: '' };
+  newProv = { name: '', base_url: '', api_key: '', model: '' };
+  pve = { host: '', port: '8006', user: '', password: '', verify_ssl: '', token_id: '', token_secret: '', image: '' };
+  linuxImage = '';
+  srv = emptyServer();
+  editing = signal<number | null>(null);
+
+  constructor() { this.load(); }
+
+  /** Tags in .env are separated by a comma or a semicolon. */
+  tagList(tags: string): string[] { return tags.split(/[,;]/).map(x => x.trim()).filter(Boolean); }
+
+  private async load() {
+    try { this.apply(await this.api.config()); }
+    catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+  }
+
+  private apply(c: Config) {
+    this.cfg.set(c);
+    this.pdraft = Object.fromEntries(c.providers.map(p =>
+      [p.name, { api_key: '', model: p.model, base_url: p.base_url }]));
+    this.ollama = { host: c.ollama.host, model: c.ollama.model };
+    const p = c.proxmox;
+    this.pve = { host: p.host, port: p.port, user: p.user, password: '', verify_ssl: p.verify_ssl,
+      token_id: p.token_id, token_secret: '', image: p.image };
+    this.linuxImage = c.linux.image;
+  }
+
+  /** Run a write, show the outcome and refresh the config + the sidebar. */
+  private async run(ok: string, call: () => Promise<Config>): Promise<boolean> {
+    this.busy.set(true);
+    this.msg.set(null);
+    try {
+      this.apply(await call());
+      this.msg.set({ ok: true, text: ok });
+      this.changed.emit();
+      return true;
+    } catch (e) {
+      this.msg.set({ ok: false, text: (e as Error).message });
+      return false;
+    } finally { this.busy.set(false); }
+  }
+
+  saveOllama() { this.run('Ollama updated', () => this.api.cfg('PUT', '/ollama', this.ollama)); }
+
+  saveProvider(name: string) {
+    const d = this.pdraft[name];
+    const body: Record<string, unknown> = { model: d.model, base_url: d.base_url };
+    if (d.api_key) body['api_key'] = d.api_key;
+    this.run(`Provider ${name} saved`, () => this.api.cfg('PUT', '/providers/' + name, body));
+  }
+
+  removeProvider(name: string, custom: boolean) {
+    const t = custom ? `Delete provider "${name}"?` : `Remove the API key of "${name}"?`;
+    if (confirm(t)) this.run(`Provider ${name} removed`, () => this.api.cfg('DELETE', '/providers/' + name));
+  }
+
+  async addProvider() {
+    if (await this.run(`Provider ${this.newProv.name} added`, () => this.api.cfg('POST', '/providers', this.newProv)))
+      this.newProv = { name: '', base_url: '', api_key: '', model: '' };
+  }
+
+  savePve(clear?: 'password' | 'token_secret') {
+    const body: Record<string, unknown> = { ...this.pve };
+    if (clear) body['clear_' + clear] = true;
+    this.run('Proxmox host saved, MCP restarted', () => this.api.cfg('PUT', '/proxmox', body));
+  }
+
+  saveLinuxImage() {
+    this.run('Image saved, MCP restarted', () => this.api.cfg('PUT', '/linux', { image: this.linuxImage }));
+  }
+
+  restart(name: string) { this.run(`MCP ${name} restarted`, () => this.api.cfg('POST', `/mcp/${name}/restart`)); }
+
+  editServer(i: number) {
+    const s = this.cfg()!.servers.find(x => x.index === i)!;
+    this.srv = { label: s.label, host: s.host, port: s.port, user: s.user, password: '', sudo_password: '', key_path: s.key_path, vmid: s.vmid, tags: s.tags };
+    this.editing.set(i);
+  }
+
+  cancelEdit() { this.srv = emptyServer(); this.editing.set(null); }
+
+  async saveServer() {
+    const i = this.editing();
+    const ok = i === null
+      ? await this.run('Server added, Linux MCP restarted', () => this.api.cfg('POST', '/servers', this.srv))
+      : await this.run('Server updated, Linux MCP restarted', () => this.api.cfg('PUT', '/servers/' + i, this.srv));
+    if (ok) this.cancelEdit();
+  }
+
+  async removeServer(i: number, label: string) {
+    if (!confirm(`Delete server "${label}"?`)) return;
+    if (await this.run('Server deleted, Linux MCP restarted', () => this.api.cfg('DELETE', '/servers/' + i)))
+      this.cancelEdit();
+  }
+}

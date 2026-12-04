@@ -1,0 +1,25 @@
+# Secrets and local configuration (mounted at runtime, never baked into the image)
+.env
+.env.*
+!.env.example
+
+# Tooling / editor / VCS
+.claude
+.git
+.gitignore
+.vscode
+.idea
+
+# Python artifacts
+__pycache__
+*.pyc
+.venv
+
+# Frontend build artifacts (rebuilt inside the image)
+frontend/node_modules
+frontend/dist
+frontend/.angular
+
+# Runtime data and docs
+data
+README.md

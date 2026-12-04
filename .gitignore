@@ -1,0 +1,27 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.angular/
+
+# Runtime data (chat history)
+data/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Claude Code local files
+.claude/settings.local.json
+.claude/*.old

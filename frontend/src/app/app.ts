@@ -1,0 +1,205 @@
+import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { ApiService, ChatEvent, ChatInfo, Status } from './api.service';
+import { md } from './markdown';
+import { ConfigPage } from './config';
+
+interface Item {
+  kind: 'user' | 'bot' | 'err' | 'step' | 'meta';
+  text?: string;
+  html?: string;
+  // step
+  id?: string;
+  name?: string;
+  args?: string;
+  result?: string;
+  sec?: number;
+  failed?: boolean;
+  done?: boolean;
+}
+
+type Theme = 'auto' | 'light' | 'dark';
+const THEMES: Theme[] = ['auto', 'light', 'dark'];
+const THEME_LABEL: Record<Theme, string> = { auto: '🌓 Auto', light: '☀️ Light', dark: '🌙 Dark' };
+
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
+
+@Component({
+  selector: 'app-root',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [ConfigPage],
+  templateUrl: './app.html',
+})
+export class App {
+  private api = inject(ApiService);
+
+  status = signal<Status | null>(null);
+  items = signal<Item[]>([]);
+  busy = signal(false);
+  pending = signal('');
+  draft = signal('');
+  theme = signal<Theme>(this.loadTheme());
+  themeLabel = computed(() => THEME_LABEL[this.theme()]);
+  view = signal<'chat' | 'config'>('chat');
+  chats = signal<ChatInfo[]>([]);
+  stopping = signal(false);
+  serverSort = signal<'none' | 'asc' | 'desc'>('none');
+  servers = computed(() => {
+    const list = (this.status()?.servers ?? []).map(parseServer);
+    const d = this.serverSort();
+    if (d === 'none') return list;
+    const k = d === 'asc' ? 1 : -1;
+    return [...list].sort((x, y) => k * x.label.localeCompare(y.label, undefined, { numeric: true, sensitivity: 'base' }));
+  });
+  sortLabel = computed(() => ({ none: '⇅ sort', asc: '↓ A→Z', desc: '↑ Z→A' })[this.serverSort()]);
+  mcp = computed(() => {
+    const s = this.status();
+    return s ? Object.keys(s.mcp).map(d => ({ name: d, count: s.mcp[d], tools: s.tools[d] })) : [];
+  });
+  models = computed(() => {
+    const s = this.status();
+    if (!s) return [];
+    return s.models.includes(s.model) ? s.models : [s.model, ...s.models];
+  });
+
+  sid = signal(uuid());
+  private log = viewChild<ElementRef<HTMLElement>>('log');
+  private input = viewChild<ElementRef<HTMLTextAreaElement>>('input');
+
+  constructor() {
+    effect(() => {
+      const t = this.theme();
+      const r = document.documentElement;
+      if (t === 'auto') r.removeAttribute('data-theme'); else r.setAttribute('data-theme', t);
+      try { localStorage.setItem('infrachat_theme', t); } catch { /* storage unavailable */ }
+    });
+    effect(() => {
+      this.items();
+      queueMicrotask(() => { const el = this.log()?.nativeElement; if (el) el.scrollTop = el.scrollHeight; });
+    });
+    this.loadChats();
+    this.refresh().catch(e => this.push({ kind: 'err', text: 'Status error: ' + e.message }));
+  }
+
+  private loadTheme(): Theme {
+    try { const t = localStorage.getItem('infrachat_theme') as Theme; if (THEMES.includes(t)) return t; } catch { /* noop */ }
+    return 'auto';
+  }
+
+  private async refresh() { this.status.set(await this.api.status()); }
+  private push(i: Item) { this.items.update(a => [...a, i]); }
+  private patch(id: string, p: Partial<Item>) {
+    this.items.update(a => a.map(i => (i.kind === 'step' && i.id === id ? { ...i, ...p } : i)));
+  }
+
+  cycleSort() { this.serverSort.update(d => (d === 'none' ? 'asc' : d === 'asc' ? 'desc' : 'none')); }
+
+  onConfigChanged() { this.refresh().catch(() => undefined); }
+
+  async loadChats() { this.chats.set(await this.api.chats().catch(() => [])); }
+
+  async openChat(id: string) {
+    if (this.busy() || id === this.sid()) return;
+    try {
+      const c = await this.api.getChat(id);
+      this.items.set([]);
+      this.sid.set(id);
+      for (const [ev, data] of c.events) this.handle({ ev, data } as ChatEvent);
+      this.pending.set('');  // replaying 'route' must not leave the "processing" state behind
+    } catch (e) { this.push({ kind: 'err', text: (e as Error).message }); }
+  }
+
+  async removeChat(id: string, ev: Event) {
+    ev.stopPropagation();
+    if (this.busy() && id === this.sid()) return;
+    await this.api.deleteChat(id).catch(() => undefined);
+    if (id === this.sid()) this.newChat();
+    await this.loadChats();
+  }
+
+  async stop() {
+    this.stopping.set(true);
+    this.pending.set('⏹ stopping…');
+    await this.api.stop().catch(() => undefined);
+  }
+
+  cycleTheme() { this.theme.update(t => THEMES[(THEMES.indexOf(t) + 1) % THEMES.length]); }
+
+  async onProvider(ev: Event) {
+    const provider = (ev.target as HTMLSelectElement).value;
+    try {
+      await this.api.setProvider(provider);
+      this.newChat();
+    } catch (e) { this.push({ kind: 'err', text: (e as Error).message }); }
+    await this.refresh().catch(() => undefined);
+  }
+
+  async onModel(ev: Event) {
+    try { await this.api.setModel((ev.target as HTMLSelectElement).value); }
+    catch (e) { this.push({ kind: 'err', text: (e as Error).message }); await this.refresh().catch(() => undefined); }
+  }
+
+  newChat() {
+    if (this.busy()) return;
+    this.sid.set(uuid());
+    this.items.set([]);
+  }
+
+  onKey(ev: KeyboardEvent) {
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); this.submit(); }
+  }
+
+  onInput(ev: Event) {
+    const a = ev.target as HTMLTextAreaElement;
+    this.draft.set(a.value);
+    a.style.height = 'auto';
+    a.style.height = Math.min(a.scrollHeight, 200) + 'px';
+  }
+
+  async submit() {
+    const text = this.draft().trim();
+    if (!text || this.busy()) return;
+    const ta = this.input()?.nativeElement;
+    if (ta) { ta.value = ''; ta.style.height = 'auto'; }
+    this.draft.set('');
+    this.busy.set(true);
+    this.stopping.set(false);
+    this.pending.set('⏳ processing…');
+    try {
+      await this.api.chat(text, this.sid(), e => this.handle(e));
+    } catch (e) { this.push({ kind: 'err', text: String((e as Error).message ?? e) }); }
+    this.pending.set('');
+    this.busy.set(false);
+    this.stopping.set(false);
+    this.loadChats();
+    queueMicrotask(() => this.input()?.nativeElement.focus());
+  }
+
+  private handle(e: ChatEvent) {
+    switch (e.ev) {
+      case 'user': this.push({ kind: 'user', text: e.data.text }); break;
+      case 'stopped': this.push({ kind: 'meta', text: `⏹ stopped after ${e.data.sec}s` }); break;
+      case 'llm': break;
+      case 'route': this.pending.set('🧭 MCP: ' + e.data.domains.join(', ') + ' — processing…'); break;
+      case 'tool_call':
+        this.push({ kind: 'step', id: e.data.id, name: e.data.name, args: JSON.stringify(e.data.args, null, 2) });
+        break;
+      case 'tool_result':
+        this.patch(e.data.id, { done: true, failed: e.data.error, sec: e.data.sec, result: e.data.result });
+        break;
+      case 'answer': this.push({ kind: 'bot', html: md(e.data.text || '(empty response)') }); break;
+      case 'done': this.push({ kind: 'meta', text: `⏱ ${e.data.sec}s · tokens: ${e.data.in} in, ${e.data.out} out` }); break;
+      case 'error': this.push({ kind: 'err', text: e.data.message }); break;
+    }
+  }
+}
+
+function parseServer(line: string): { label: string; info: string[] } {
+  const kv: Record<string, string> = {};
+  line.replace(/(\w+)=(?:"([^"]*)"|(\S*))/g, (_m, k: string, q: string | undefined, v: string) => { kv[k] = q ?? v; return ''; });
+  if (kv['tags']) kv['tags'] = kv['tags'].split(/[,;]/).map(x => x.trim()).filter(Boolean).join(', ');
+  return {
+    label: kv['label'] || kv['host'] || 'server ' + kv['server_id'],
+    info: ['server_id', 'host', 'port', 'user','vmid','tags'].filter(k => kv[k]).map(k => `${k}: ${kv[k]}`),
+  };
+}
+

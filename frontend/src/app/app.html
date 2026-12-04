@@ -1,0 +1,116 @@
+<aside>
+  <div class="head">
+    <h1>InfraChat</h1>
+    <button id="theme" type="button" title="Change theme" (click)="cycleTheme()">{{ themeLabel() }}</button>
+  </div>
+
+  @if (status(); as s) {
+    <div>
+      <span class="badge" [class.local]="s.local" [class.cloud]="!s.local">
+        {{ s.local ? '● local only' : '☁ cloud (' + s.provider + ')' }}
+      </span>
+    </div>
+
+    <section>
+      <h2>Provider</h2>
+      <select [disabled]="busy()" (change)="onProvider($event)">
+        @for (p of s.providers; track p) {
+          <option [value]="p" [selected]="p === s.provider">{{ p }}</option>
+        }
+      </select>
+    </section>
+
+    <section>
+      <h2>Model</h2>
+      <select [disabled]="busy()" (change)="onModel($event)">
+        @for (m of models(); track m) {
+          <option [value]="m" [selected]="m === s.model">{{ m }}</option>
+        }
+      </select>
+      <div class="meta mono" style="margin-top:4px">{{ s.endpoint }}</div>
+    </section>
+
+    <section>
+      <h2>Active MCPs</h2>
+      @for (d of mcp(); track d.name) {
+        <details>
+          <summary><strong>{{ d.name }}</strong> — {{ d.count }} tools</summary>
+          <ul class="mono">
+            @for (t of d.tools; track t.name) { <li [title]="t.description">{{ t.name }}</li> }
+          </ul>
+        </details>
+      }
+    </section>
+
+    <details class="srvsec" open>
+      <summary><span class="h2">SSH servers ({{ servers().length }})</span>
+        <button type="button" class="mini" (click)="$event.preventDefault(); cycleSort()" title="Sort by name">{{ sortLabel() }}</button>
+      </summary>
+      <div class="mono srvlist">
+        @for (x of servers(); track x.label) {
+          <details class="srv">
+            <summary>{{ x.label }}</summary>
+            <div class="info">
+              @for (l of x.info; track l) { {{ l }}<br> }
+            </div>
+          </details>
+        } @empty { — }
+      </div>
+    </details>
+  }
+
+  <button (click)="newChat(); view.set('chat')" [disabled]="busy()">New conversation</button>
+  <button class="navbtn" (click)="view.set(view() === 'config' ? 'chat' : 'config')">{{ view() === 'config' ? '← Chat' : '⚙ Configuration' }}</button>
+
+  <section>
+    <h2>Chat history</h2>
+    <div class="chats">
+      @for (c of chats(); track c.id) {
+        <div class="chat" [class.active]="c.id === sid()" (click)="view.set('chat'); openChat(c.id)" [title]="c.title">
+          <span class="t">{{ c.title }}</span>
+          <button type="button" class="mini" title="Delete" (click)="removeChat(c.id, $event)">✕</button>
+        </div>
+      } @empty { <div class="meta">no saved chats</div> }
+    </div>
+  </section>
+</aside>
+
+<main>
+@if (view() === 'config') {
+  <div class="cfgwrap"><app-config (changed)="onConfigChanged()" (close)="view.set('chat')" /></div>
+} @else {
+  <div id="log" #log>
+    @for (i of items(); track $index) {
+      @switch (i.kind) {
+        @case ('user') { <div class="msg user">{{ i.text }}</div> }
+        @case ('bot') { <div class="msg bot" [innerHTML]="i.html"></div> }
+        @case ('err') { <div class="msg bot err">{{ i.text }}</div> }
+        @case ('meta') { <div class="meta">{{ i.text }}</div> }
+        @case ('step') {
+          <div class="step" [class.fail]="i.failed">
+            <details>
+              <summary>→ <span class="mono">{{ i.name }}</span>
+                <span class="pend">{{ i.done ? (i.failed ? '✗ ' : '✓ ') + i.sec + 's' : '…' }}</span>
+              </summary>
+              <div class="res mono">{{ i.args }}</div>
+              @if (i.result !== undefined) { <div class="res mono">{{ i.result }}</div> }
+            </details>
+          </div>
+        }
+      }
+    }
+    @if (pending()) { <div class="meta pend">{{ pending() }}</div> }
+  </div>
+
+  <form (submit)="$event.preventDefault(); submit()">
+    <textarea #input rows="1" [disabled]="busy()" autofocus
+      placeholder="Type your request… (Enter = send, Shift+Enter = new line)"
+      (input)="onInput($event)" (keydown)="onKey($event)"></textarea>
+    @if (busy()) {
+      <button type="button" class="stop" [disabled]="stopping()" (click)="stop()">⏹ Stop</button>
+    } @else {
+      <button class="primary" type="submit">Send</button>
+    }
+  </form>
+}
+</main>

@@ -1,0 +1,21 @@
+services:
+  infrachat:
+    build: .
+    container_name: infrachat
+    restart: unless-stopped
+    ports:
+      - "${INFRACHAT_PUBLISH_PORT:-8765}:8765"
+    env_file: .env          # contains NVIDIA_API_KEY, PROXMOX_MCP_*, UXMCP_*
+    environment:
+      INFRACHAT_DATA: /app/data
+      INFRACHAT_PROVIDER: ${INFRACHAT_PROVIDER:-ollama}   # ollama | nvidia (can be changed from the GUI)
+    volumes:
+      # Docker-in-Docker (socket mode): MCP containers run on the host daemon.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # mcp_agent.py runs `docker run --env-file .env` and mounts ~/.ssh: paths are resolved on the host.
+      - infrachat-data:/app/data   # chat history
+      - ./.env:/app/.env
+      - ${HOME}/.ssh:/root/.ssh:ro
+
+volumes:
+  infrachat-data:
