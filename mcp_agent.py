@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any, Optional
 
@@ -150,13 +151,28 @@ class MCPClient:
         self._lock = threading.Lock()
         self._responses: dict[str, Any] = {}
         self._events: dict[str, threading.Event] = {}
+        self._exited = threading.Event()              # set when the process stdout reaches EOF
+        self._stderr_tail: deque[str] = deque(maxlen=5)  # last stderr lines, for error messages
         threading.Thread(target=self._read_loop, daemon=True).start()
         threading.Thread(target=self._stderr_loop, daemon=True).start()
 
+    @property
+    def dead(self) -> bool:
+        """True once the MCP process has exited (or closed its stdout)."""
+        return self._exited.is_set() or self._proc.poll() is not None
+
+    def _dead_error(self) -> str:
+        tail = " | ".join(self._stderr_tail)
+        return f"[{self.name}] MCP process is not running" + (f" (last output: {tail})" if tail else "")
+
     def _stderr_loop(self) -> None:
         for line in self._proc.stderr or []:
-            if DEBUG and line.strip():
-                print(f"[{self.name}] {line.strip()}", file=sys.stderr)
+            line = line.strip()
+            if not line:
+                continue
+            self._stderr_tail.append(line[:300])
+            if DEBUG:
+                print(f"[{self.name}] {line}", file=sys.stderr)
 
     def _read_loop(self) -> None:
         for raw in self._proc.stdout or []:
@@ -175,29 +191,48 @@ class MCPClient:
                 ev = self._events.get(msg_id)
             if ev:
                 ev.set()
+        # EOF: the process is gone. Wake every waiting request so it fails now instead of
+        # waiting for its (up to 600 s) timeout.
+        self._exited.set()
+        with self._lock:
+            for ev in self._events.values():
+                ev.set()
 
     def _write(self, msg: dict) -> None:
-        if not self._proc.stdin:
-            raise RuntimeError(f"[{self.name}] stdin closed")
-        self._proc.stdin.write(json.dumps(msg) + "\n")
-        self._proc.stdin.flush()
+        if not self._proc.stdin or self.dead:
+            raise RuntimeError(self._dead_error())
+        try:
+            self._proc.stdin.write(json.dumps(msg) + "\n")
+            self._proc.stdin.flush()
+        except (OSError, ValueError) as exc:  # broken pipe / closed file
+            raise RuntimeError(self._dead_error()) from exc
 
     def _rpc(self, method: str, params: Optional[dict] = None, timeout: float = 60) -> Any:
         req_id = str(uuid.uuid4())
         req: dict = {"jsonrpc": "2.0", "id": req_id, "method": method}
         if params:
             req["params"] = params
+        if self.dead:
+            raise RuntimeError(self._dead_error())
         ev = threading.Event()
         with self._lock:
             self._events[req_id] = ev
-        self._write(req)
+        try:
+            self._write(req)
+        except Exception:
+            with self._lock:
+                self._events.pop(req_id, None)
+            raise
         if not ev.wait(timeout):
             with self._lock:
                 self._events.pop(req_id, None)
+                self._responses.pop(req_id, None)
             raise TimeoutError(f"[{self.name}] timeout on '{method}'")
         with self._lock:
-            resp = self._responses.pop(req_id)
-            del self._events[req_id]
+            resp = self._responses.pop(req_id, None)
+            self._events.pop(req_id, None)
+        if resp is None:  # woken by the read loop because the process exited
+            raise RuntimeError(self._dead_error())
         if "error" in resp:
             raise RuntimeError(f"[{self.name}] MCP error: {resp['error']}")
         return resp.get("result")
@@ -261,13 +296,16 @@ def start_linux() -> MCPClient:
         "--env-file", str(_HERE / ".env"),
         "-v", f"{ssh_dir}:/root/.ssh:ro",
     ]
-    # The MCP server uses SERVER_N_*, while .env has UXMCP_SERVER_N_*.
+    # Pass the already-parsed values explicitly: `docker run --env-file` does not understand the
+    # quoting used in .env, so a quoted value (e.g. a password with a space or a quote) would
+    # otherwise reach the container with the quote characters included. -e overrides --env-file.
+    # The MCP image reads UXMCP_SERVER_N_*; SERVER_N_* is kept for older image versions.
     idx = 1
     while os.getenv(f"UXMCP_SERVER_{idx}_HOST"):
-        for sfx in ("LABEL", "HOST", "PORT", "USER", "PASSWORD", "KEY_PATH", "SUDO_PASSWORD","VMID","TAGS"):
+        for sfx in ("LABEL", "HOST", "PORT", "USER", "PASSWORD", "KEY_PATH", "SUDO_PASSWORD", "VMID", "TAGS"):
             val = os.getenv(f"UXMCP_SERVER_{idx}_{sfx}")
             if val is not None:
-                cmd += ["-e", f"SERVER_{idx}_{sfx}={val}"]
+                cmd += ["-e", f"UXMCP_SERVER_{idx}_{sfx}={val}", "-e", f"SERVER_{idx}_{sfx}={val}"]
         idx += 1
     cmd.append(image)
     return MCPClient("linux", cmd)
@@ -283,12 +321,16 @@ class ToolRegistry:
     # snapshot, even while an MCP is being restarted.
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._revive_lock = threading.Lock()
+        self._starters: dict[str, Any] = {}   # domain -> callable that starts a fresh client
         self.clients: dict[str, MCPClient] = {}
         self.by_domain: dict[str, list[dict]] = {}   # domain -> tools in OpenAI format
         self._route: dict[str, tuple[str, str]] = {}  # exposed name -> (domain, original name)
 
-    def add(self, domain: str, client: MCPClient) -> int:
-        """Register (or replace) the MCP of a domain. The slow part runs outside the lock."""
+    def add(self, domain: str, client: MCPClient, starter: Any = None) -> int:
+        """Register (or replace) the MCP of a domain. The slow part runs outside the lock.
+
+        `starter` (optional) lets the registry restart the MCP by itself if it dies."""
         try:
             client.initialize()
             tools = client.list_tools()
@@ -312,6 +354,8 @@ class ToolRegistry:
                     },
                 })
             old = self.clients.get(domain)
+            if starter is not None:
+                self._starters = {**self._starters, domain: starter}
             self._route = route
             self.clients = {**self.clients, domain: client}
             self.by_domain = {**self.by_domain, domain: exposed}
@@ -326,11 +370,28 @@ class ToolRegistry:
             self._route = {k: v for k, v in self._route.items() if v[0] != domain}
             self.clients = {k: v for k, v in self.clients.items() if k != domain}
             self.by_domain = {k: v for k, v in self.by_domain.items() if k != domain}
+            self._starters = {k: v for k, v in self._starters.items() if k != domain}
         if old is not None:
             try:
                 old.close()
             except Exception:  # noqa: BLE001
                 pass
+
+    def domain_of(self, tool_name: str) -> Optional[str]:
+        route = self._route.get(tool_name)
+        return route[0] if route else None
+
+    def _revive(self, domain: str, dead: MCPClient) -> MCPClient:
+        """Restart an MCP whose process died. Raises if it cannot be restarted."""
+        starter = self._starters.get(domain)
+        if starter is None:
+            raise RuntimeError(dead._dead_error())
+        with self._revive_lock:
+            current = self.clients.get(domain)
+            if current is not None and current is not dead and not current.dead:
+                return current  # another call already restarted it
+            self.add(domain, starter(), starter)
+            return self.clients[domain]
 
     def tools_for(self, domains: list[str]) -> list[dict]:
         by_domain = self.by_domain
@@ -344,6 +405,11 @@ class ToolRegistry:
         client = clients.get(domain)
         if client is None:
             return json.dumps({"error": f"MCP '{domain}' is not running"})
+        if client.dead:  # the container died: try one automatic restart before failing
+            try:
+                client = self._revive(domain, client)
+            except Exception as exc:  # noqa: BLE001
+                return json.dumps({"error": f"MCP '{domain}' stopped and could not be restarted: {exc}"})
         try:
             text = client.call_tool(orig, args)
         except Exception as exc:  # noqa: BLE001
@@ -377,6 +443,8 @@ ROUTER_PROMPT = (
     '- "linux": SSH shell on Linux servers (commands, files, services, packages, users, docker, logs), '
     "including on the Proxmox node itself.\n"
     "If the request needs both, include both (proxmox first, then linux).\n"
+    "You may be given recent messages: use them only to resolve follow-ups such as \"restart it\"; "
+    "classify the CURRENT request.\n"
     'Reply with JSON ONLY: {"domains": ["proxmox"|"linux", ...]}'
 )
 
@@ -390,16 +458,39 @@ def _heuristic_route(text: str) -> list[str]:
     return domains
 
 
-def route_request(llm: OpenAI, model: str, text: str, available: list[str]) -> list[str]:
+def recent_context(history: list[dict], registry: "ToolRegistry | None" = None,
+                   max_msgs: int = 3, window: int = 12) -> tuple[list[str], list[str]]:
+    """Look at the tail of the conversation for the router.
+
+    Returns (recent user messages, newest first; MCP domains of the most recent tool calls)."""
+    texts: list[str] = []
+    domains: list[str] = []
+    for m in reversed(history[-window:]):
+        if m.get("role") == "user" and isinstance(m.get("content"), str) and len(texts) < max_msgs:
+            texts.append(m["content"][:300])
+        elif m.get("role") == "assistant" and registry is not None:
+            for tc in reversed(m.get("tool_calls") or []):
+                d = registry.domain_of(tc["function"]["name"])
+                if d and d not in domains:
+                    domains.append(d)
+    return texts, domains
+
+
+def route_request(llm: OpenAI, model: str, text: str, available: list[str],
+                  context: Optional[list[str]] = None, recent_domains: Optional[list[str]] = None) -> list[str]:
     if len(available) == 1:
         return available
     chosen: list[str] = []
+    prompt = text
+    if context:
+        recent = "\n".join(f"- {c}" for c in reversed(context))  # oldest first
+        prompt = f"Recent user messages:\n{recent}\n\nCurrent request:\n{text}"
     try:
         resp = llm.chat.completions.create(
             model=model,
             messages=[
                 {"role": "system", "content": ROUTER_PROMPT},
-                {"role": "user", "content": text},
+                {"role": "user", "content": prompt},
             ],
             temperature=0,
         )
@@ -412,6 +503,10 @@ def route_request(llm: OpenAI, model: str, text: str, available: list[str]) -> l
             print(f"  [router] LLM failed ({exc}), falling back to heuristics", file=sys.stderr)
     if not chosen:
         chosen = [d for d in _heuristic_route(text) if d in available]
+    if not chosen and recent_domains:  # a follow-up with no keywords: keep the domains just used
+        chosen = [d for d in recent_domains if d in available]
+    if not chosen and context:
+        chosen = [d for d in _heuristic_route(" ".join(context)) if d in available]
     return chosen or available
 
 
@@ -586,7 +681,7 @@ def main() -> None:
     for domain, starter in (("proxmox", start_proxmox), ("linux", start_linux)):
         print(f"[*] Starting MCP {domain} …")
         try:
-            n = registry.add(domain, starter())
+            n = registry.add(domain, starter(), starter)
             print(f"    ready — {n} tools")
         except Exception as exc:  # noqa: BLE001
             print(f"    [warn] MCP {domain} unavailable: {exc}", file=sys.stderr)
@@ -613,7 +708,8 @@ def main() -> None:
                 break
 
             stats.reset()
-            domains = route_request(llm, model, user_input, available)
+            ctx, recent = recent_context(history, registry)
+            domains = route_request(llm, model, user_input, available, ctx, recent)
             print(f"  🧭 Selected MCPs: {', '.join(domains)}")
             try:
                 answer = run_turn(llm, model, registry, domains, history, user_input, stats)

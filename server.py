@@ -195,6 +195,34 @@ def ensure_loaded(sid: str) -> list[dict]:
 
 
 # ── Agent turn with events ───────────────────────────────────────────────────
+class Cancelled(Exception):
+    """Raised when the user pressed Stop while a slow call was in flight."""
+
+
+def run_cancellable(fn, cancel: threading.Event, poll: float = 0.25):
+    """Run fn() in a helper thread and return its result, but give up as soon as `cancel` is set.
+
+    A blocking LLM request or MCP call cannot be killed, so on cancel the helper thread is simply
+    abandoned: it finishes in the background and its result is discarded."""
+    box: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            box["result"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+            box["error"] = exc
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    while t.is_alive():
+        t.join(poll)
+        if cancel.is_set():
+            raise Cancelled
+    if "error" in box:
+        raise box["error"]
+    return box["result"]
+
+
 def run_turn_events(session: str, user_input: str, emit) -> None:
     """Equivalent of agent.run_turn, but emits events instead of printing."""
     history = ensure_loaded(session)
@@ -209,8 +237,15 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
         emit("stopped", {"sec": round(time.perf_counter() - t_start, 2)})
         return True
 
+    ctx, recent = agent.recent_context(history, S.registry)  # before adding the new question
     history.append({"role": "user", "content": user_input})
-    domains = agent.route_request(S.llm, S.model, user_input, S.available)
+    llm, model, available = S.llm, S.model, S.available
+    try:
+        domains = run_cancellable(
+            lambda: agent.route_request(llm, model, user_input, available, ctx, recent), S.cancel)
+    except Cancelled:
+        stopped()
+        return
     emit("route", {"domains": domains})
     tools = S.registry.tools_for(domains)
     system = {"role": "system", "content": agent.build_system_prompt(domains)}
@@ -224,12 +259,17 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
             emit("error", {"message": agent.tool_rounds_message(limit)})
             return
         t0 = time.perf_counter()
-        resp = S.llm.chat.completions.create(
-            model=S.model,
-            messages=[system] + history,
-            tools=tools or None,
-            tool_choice="auto" if tools else None,
-        )
+        messages = [system] + history  # snapshot: `history` may be trimmed if the user stops
+        try:
+            resp = run_cancellable(lambda: llm.chat.completions.create(
+                model=model,
+                messages=messages,
+                tools=tools or None,
+                tool_choice="auto" if tools else None,
+            ), S.cancel)
+        except Cancelled:
+            stopped()
+            return
         if not resp.choices:
             raise RuntimeError(f"The model returned no choices: {getattr(resp, 'error', '')}")
         if resp.usage:
@@ -258,7 +298,13 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
                 args = {}
             emit("tool_call", {"id": tc["id"], "name": fn, "args": args})
             t1 = time.perf_counter()
-            result = S.registry.call(fn, args)
+            try:
+                result = run_cancellable(lambda: S.registry.call(fn, args), S.cancel)
+            except Cancelled:
+                emit("tool_result", {"id": tc["id"], "name": fn, "sec": round(time.perf_counter() - t1, 2), "error": True,
+                                     "result": "Cancelled by the user (the operation may still be running on the target)."})
+                stopped()
+                return
             emit("tool_result", {"id": tc["id"], "name": fn, "sec": round(time.perf_counter() - t1, 2),
                                  "result": result, "error": result.startswith('{"error"')})
             history.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
@@ -272,12 +318,39 @@ CSP = ("default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 
        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+def normalize_origin(value: str) -> str:
+    """'HTTPS://Chat.LAN/' -> 'https://chat.lan'. Raises ValueError if it is not a bare origin."""
+    u = urlparse(value.strip())
+    if u.scheme.lower() not in ("http", "https") or not u.netloc or u.path not in ("", "/") \
+            or u.params or u.query or u.fragment or "@" in u.netloc:
+        raise ValueError(f"invalid origin {value!r} (expected e.g. https://chat.example.com)")
+    return f"{u.scheme.lower()}://{u.netloc.lower()}"
+
+
+def allowed_origins() -> set[str]:
+    """Extra origins accepted by the guard (INFRACHAT_ALLOWED_ORIGINS, comma/space separated)."""
+    out = set()
+    for part in re.split(r"[,\s]+", os.getenv("INFRACHAT_ALLOWED_ORIGINS", "")):
+        if part:
+            try:
+                out.add(normalize_origin(part))
+            except ValueError:
+                continue
+    return out
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
-    # Anti-CSRF / DNS-rebinding: the Origin, if present, must match the Host.
+    # Anti-CSRF / DNS-rebinding: the Origin, if present, must match the Host, or be explicitly
+    # allowed (needed behind a reverse proxy that rewrites the Host header).
     origin = request.headers.get("origin")
     if origin and urlparse(origin).netloc != request.headers.get("host", ""):
-        return JSONResponse({"error": "origin not allowed"}, status_code=403)
+        try:
+            ok = normalize_origin(origin) in allowed_origins()
+        except ValueError:
+            ok = False
+        if not ok:
+            return JSONResponse({"error": "origin not allowed"}, status_code=403)
     resp = await call_next(request)
     resp.headers["Content-Security-Policy"] = CSP
     resp.headers["Cache-Control"] = "no-store"
@@ -383,6 +456,9 @@ async def chat(request: Request):
         return JSONResponse({"error": "invalid chat id"}, status_code=400)
     if not text:
         return JSONResponse({"error": "empty message"}, status_code=400)
+    if not S.available:
+        return JSONResponse({"error": "No MCP server is running. Check the Configuration page "
+                                      "(MCP servers tab) and restart the MCP."}, status_code=503)
     if not S.turn_lock.acquire(blocking=False):
         return JSONResponse({"error": "another request is in progress"}, status_code=409)
     S.cancel.clear()
@@ -453,8 +529,10 @@ def mcp_info() -> list[dict]:
             for i, s in enumerate(servers, 1)],
          f"docker run --rm -i --env-file .env -v {ssh_dir}:/root/.ssh:ro -e SERVER_N_* {lin_image}"),
     ):
-        running = domain in by_domain
-        out.append({"name": domain, "image": image, "status": "active" if running else "unavailable",
+        client = S.registry.clients.get(domain)
+        dead = bool(client and client.dead)
+        running = domain in by_domain and not dead
+        out.append({"name": domain, "image": image, "status": "active" if running else ("stopped" if dead else "unavailable"),
                     "running": running, "tools": len(by_domain.get(domain, [])),
                     "error": S.mcp_errors.get(domain, ""), "command": cmd, "config": rows})
     return out
@@ -482,7 +560,8 @@ def config_snapshot() -> dict:
                     "password_set": bool(pve["PASSWORD"]), "token_secret_set": bool(pve["TOKEN_SECRET"])},
         "linux": {"image": os.getenv("UXMCP_MCP_DOCKER_IMAGE", "lordraw/linux-mcp:latest")},
         "settings": {"max_tool_rounds": agent.max_tool_rounds(),
-                     "default_max_tool_rounds": agent.DEFAULT_MAX_TOOL_ROUNDS},
+                     "default_max_tool_rounds": agent.DEFAULT_MAX_TOOL_ROUNDS,
+                     "allowed_origins": ", ".join(sorted(allowed_origins()))},
         "servers": [cfg.public_server(i, s) for i, s in enumerate(cfg.read_servers(), 1)],
         "mcps": mcp_info(),
     }
@@ -500,7 +579,7 @@ def restart_mcp(domain: str) -> None:
     never see a half-updated registry; the old one is stopped by the swap."""
     S.mcp_errors.pop(domain, None)
     try:
-        S.registry.add(domain, STARTERS[domain]())
+        S.registry.add(domain, STARTERS[domain](), STARTERS[domain])
     except Exception as exc:  # noqa: BLE001
         S.registry.remove(domain)  # the configuration changed: the old instance is stale
         S.mcp_errors[domain] = str(exc)
@@ -661,10 +740,19 @@ async def put_settings(request: Request):
     b = await request.json()
 
     def fn() -> None:
-        raw = str(b.get("max_tool_rounds", "")).strip()
-        if not raw.isdigit() or not 1 <= int(raw) <= MAX_ROUNDS_CAP:
-            raise cfg.ConfigError(f"max tool-call rounds must be an integer between 1 and {MAX_ROUNDS_CAP}")
-        cfg.set_env({"INFRACHAT_MAX_TOOL_ROUNDS": str(int(raw))})
+        upd: dict[str, str | None] = {}
+        if "max_tool_rounds" in b:
+            raw = str(b["max_tool_rounds"]).strip()
+            if not raw.isdigit() or not 1 <= int(raw) <= MAX_ROUNDS_CAP:
+                raise cfg.ConfigError(f"max tool-call rounds must be an integer between 1 and {MAX_ROUNDS_CAP}")
+            upd["INFRACHAT_MAX_TOOL_ROUNDS"] = str(int(raw))
+        if "allowed_origins" in b:
+            try:
+                origins = sorted({normalize_origin(x) for x in re.split(r"[,\s]+", str(b["allowed_origins"] or "")) if x})
+            except ValueError as exc:
+                raise cfg.ConfigError(str(exc)) from exc
+            upd["INFRACHAT_ALLOWED_ORIGINS"] = ",".join(origins) or None
+        cfg.set_env(upd)
 
     return await asyncio.to_thread(apply_config, fn)
 
@@ -763,15 +851,16 @@ def main() -> None:
     for domain, starter in (("proxmox", agent.start_proxmox), ("linux", agent.start_linux)):
         print(f"[*] Starting MCP {domain} …")
         try:
-            n = S.registry.add(domain, starter())
+            n = S.registry.add(domain, starter(), starter)
             print(f"    ready — {n} tools")
         except Exception as exc:  # noqa: BLE001
             print(f"    [warn] MCP {domain} unavailable: {exc}", file=sys.stderr)
             S.mcp_errors[domain] = str(exc)
     S.available = _available()
     if not S.available:
-        print("[error] No MCP available.", file=sys.stderr)
-        sys.exit(1)
+        # Do not exit: the Configuration page must stay reachable to fix the problem.
+        print("[warn] No MCP available: starting anyway so the configuration can be fixed from the GUI.",
+              file=sys.stderr)
 
     print(f"[*] GUI at http://{args.host}:{args.port}/")
     try:

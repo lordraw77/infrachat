@@ -66,7 +66,12 @@ All settings live in `.env` (see [.env.example](.env.example)) and can be edited
 | `INFRACHAT_MCP_NETWORK` | Docker network for MCP containers (e.g. `host`) |
 | `INFRACHAT_MCP_INIT_TIMEOUT` | MCP startup timeout in seconds (default `300`) |
 | `INFRACHAT_MAX_TOOL_ROUNDS` | Max tool-call rounds per request before the agent is stopped (default `20`, editable in Configuration → General) |
+| `INFRACHAT_ALLOWED_ORIGINS` | Comma-separated browser origins accepted behind a reverse proxy that rewrites `Host` (editable in Configuration → General) |
 | `INFRACHAT_PROVIDER_<NAME>_BASE_URL` | Custom OpenAI-compatible provider |
+
+## Behind a reverse proxy
+
+InfraChat rejects state-changing requests whose `Origin` header does not match the `Host` it receives (CSRF / DNS-rebinding protection). Either make the proxy forward the original host (nginx: `proxy_set_header Host $host;`, Caddy and Traefik do it by default) or list the public URL in `INFRACHAT_ALLOWED_ORIGINS`. Do not trust `X-Forwarded-Host` for this: page scripts can set it.
 
 ## Security notes
 

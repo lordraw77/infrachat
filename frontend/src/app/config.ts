@@ -39,7 +39,7 @@ export class ConfigPage {
     { id: 'ssh', label: 'SSH servers' },
   ];
   tab = signal<ConfigTab>(this.loadTab());
-  settings = { max_tool_rounds: '' };
+  settings = { max_tool_rounds: '', allowed_origins: '' };
 
   constructor() {
     this.load();
@@ -71,7 +71,7 @@ export class ConfigPage {
     this.pve = { host: p.host, port: p.port, user: p.user, password: '', verify_ssl: p.verify_ssl,
       token_id: p.token_id, token_secret: '', image: p.image };
     this.linuxImage = c.linux.image;
-    this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds) };
+    this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), allowed_origins: c.settings.allowed_origins };
   }
 
   /** Run a write, show the outcome and refresh the config + the sidebar. */

@@ -31,7 +31,12 @@ def _fmt(value: str) -> str:
     if _SAFE.match(value):
         return value
     if "'" in value:
-        raise ConfigError("values with both a single quote and special characters are not supported")
+        # Single quotes cannot hold a single quote, so use double quotes with \\ and \" escaped.
+        # `$` is the one character the .env readers disagree on (docker compose wants it escaped,
+        # python-dotenv does not), so it cannot be combined with a single quote.
+        if "$" in value:
+            raise ConfigError("values containing both a single quote (') and a dollar sign ($) are not supported")
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return f"'{value}'"
 
 

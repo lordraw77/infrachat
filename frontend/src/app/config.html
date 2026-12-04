@@ -163,12 +163,21 @@
         <label>Max tool-call rounds per request
           <input type="number" min="1" max="200" step="1" [(ngModel)]="settings.max_tool_rounds"
             [placeholder]="'' + c.settings.default_max_tool_rounds"></label>
+        <label>Allowed origins (reverse proxy)
+          <input [(ngModel)]="settings.allowed_origins" placeholder="https://chat.example.com"></label>
         <button type="button" class="primary" [disabled]="busy()" (click)="saveSettings()">Save</button>
       </div>
       <div class="meta">
-        A round is one model response that calls tools. When the limit is reached the request is stopped
-        with an error, which protects against models that loop on tool calls. Default
+        <b>Tool-call rounds:</b> a round is one model response that calls tools. When the limit is reached the
+        request is stopped with an error, which protects against models that loop on tool calls. Default
         {{ c.settings.default_max_tool_rounds }}, maximum 200. Applies from the next request.
+      </div>
+      <div class="meta">
+        <b>Allowed origins:</b> comma-separated list of browser origins (scheme + host[:port]) accepted in
+        addition to the one matching the Host header. Needed when a reverse proxy rewrites the Host header
+        (otherwise saving and sending fail with "origin not allowed"). If you are locked out, set
+        <span class="mono">INFRACHAT_ALLOWED_ORIGINS</span> in <span class="mono">.env</span> or open the
+        GUI directly on its own address and port.
       </div>
     </div>
     }

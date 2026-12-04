@@ -33,7 +33,7 @@ export interface Config {
     token_id: string; password_set: boolean; token_secret_set: boolean;
   };
   linux: { image: string };
-  settings: { max_tool_rounds: number; default_max_tool_rounds: number };
+  settings: { max_tool_rounds: number; default_max_tool_rounds: number; allowed_origins: string };
   servers: ServerCfg[];
   mcps: McpCfg[];
 }
