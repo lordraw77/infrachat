@@ -1,7 +1,9 @@
-import { ChangeDetectionStrategy, Component, inject, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, effect, inject, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService, Config } from './api.service';
 
+type ConfigTab = 'mcp' | 'llm' | 'proxmox' | 'ssh' | 'general';
+const TAB_KEY = 'infrachat_config_tab';
 interface ProviderDraft { api_key: string; model: string; base_url: string }
 const emptyServer = () => ({ label: '', host: '', port: '22', user: '', password: '', sudo_password: '', key_path: '', vmid: '', tags: '' });
 
@@ -29,7 +31,28 @@ export class ConfigPage {
   srv = emptyServer();
   editing = signal<number | null>(null);
 
-  constructor() { this.load(); }
+  tabs: { id: ConfigTab; label: string }[] = [
+    { id: 'general', label: 'General' },
+    { id: 'mcp', label: 'MCP servers' },
+    { id: 'llm', label: 'LLM providers' },
+    { id: 'proxmox', label: 'Proxmox' },
+    { id: 'ssh', label: 'SSH servers' },
+  ];
+  tab = signal<ConfigTab>(this.loadTab());
+  settings = { max_tool_rounds: '' };
+
+  constructor() {
+    this.load();
+    effect(() => { try { localStorage.setItem(TAB_KEY, this.tab()); } catch { /* storage unavailable */ } });
+  }
+
+  private loadTab(): ConfigTab {
+    try {
+      const t = localStorage.getItem(TAB_KEY) as ConfigTab;
+      if (this.tabs.some(x => x.id === t)) return t;
+    } catch { /* noop */ }
+    return 'general';
+  }
 
   /** Tags in .env are separated by a comma or a semicolon. */
   tagList(tags: string): string[] { return tags.split(/[,;]/).map(x => x.trim()).filter(Boolean); }
@@ -48,6 +71,7 @@ export class ConfigPage {
     this.pve = { host: p.host, port: p.port, user: p.user, password: '', verify_ssl: p.verify_ssl,
       token_id: p.token_id, token_secret: '', image: p.image };
     this.linuxImage = c.linux.image;
+    this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds) };
   }
 
   /** Run a write, show the outcome and refresh the config + the sidebar. */
@@ -88,6 +112,10 @@ export class ConfigPage {
     const body: Record<string, unknown> = { ...this.pve };
     if (clear) body['clear_' + clear] = true;
     this.run('Proxmox host saved, MCP restarted', () => this.api.cfg('PUT', '/proxmox', body));
+  }
+
+  saveSettings() {
+    this.run('Settings saved', () => this.api.cfg('PUT', '/settings', this.settings));
   }
 
   saveLinuxImage() {

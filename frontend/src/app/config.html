@@ -11,6 +11,15 @@
     }
     <div class="meta">Changes are written to <span class="mono">{{ c.env_file }}</span>. Secrets are never shown: leave the field empty to keep them unchanged.</div>
 
+    <div class="tabs" role="tablist">
+      @for (t of tabs; track t.id) {
+        <button type="button" role="tab" class="tab" [class.active]="tab() === t.id"
+          [attr.aria-selected]="tab() === t.id" (click)="tab.set(t.id)">{{ t.label }}</button>
+      }
+    </div>
+
+    @switch (tab()) {
+    @case ('mcp') {
     <h2>MCP servers</h2>
     <div class="cards">
       @for (m of c.mcps; track m.name) {
@@ -35,6 +44,8 @@
       }
     </div>
 
+    }
+    @case ('llm') {
     <h2>LLM providers</h2>
     <div class="card">
       <div class="row"><strong>ollama</strong>
@@ -78,6 +89,8 @@
       </div>
     </details>
 
+    }
+    @case ('proxmox') {
     <h2>Proxmox host</h2>
     <div class="card">
       <div class="grid">
@@ -99,6 +112,8 @@
       </div>
     </div>
 
+    }
+    @case ('ssh') {
     <h2>SSH servers ({{ c.servers.length }})</h2>
     @for (s of c.servers; track s.index) {
       <div class="card row">
@@ -140,5 +155,23 @@
         <button type="button" [disabled]="busy()" (click)="saveLinuxImage()">Save and restart</button>
       </div>
     </div>
+    }
+    @case ('general') {
+    <h2>General settings</h2>
+    <div class="card">
+      <div class="grid">
+        <label>Max tool-call rounds per request
+          <input type="number" min="1" max="200" step="1" [(ngModel)]="settings.max_tool_rounds"
+            [placeholder]="'' + c.settings.default_max_tool_rounds"></label>
+        <button type="button" class="primary" [disabled]="busy()" (click)="saveSettings()">Save</button>
+      </div>
+      <div class="meta">
+        A round is one model response that calls tools. When the limit is reached the request is stopped
+        with an error, which protects against models that loop on tool calls. Default
+        {{ c.settings.default_max_tool_rounds }}, maximum 200. Applies from the next request.
+      </div>
+    </div>
+    }
+    }
   } @else { <div class="meta">loading…</div> }
 </div>

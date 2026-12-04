@@ -74,6 +74,10 @@ table.kv td{border-bottom:1px solid var(--bd);padding:3px 6px;word-break:break-a
 .cfg details summary{cursor:pointer}
 .navbtn{width:100%}
 .cfgwrap{flex:1;overflow:auto}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--bd);overflow-x:auto;overflow-y:hidden;margin-top:4px}
+.tab{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;padding:8px 14px;color:var(--mut);white-space:nowrap;margin-bottom:-1px}
+.tab:hover{color:var(--fg)}
+.tab.active{color:var(--acc);border-bottom-color:var(--acc);font-weight:600}
 .card.row{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px;padding:8px 14px}
 .srvsec>summary{display:flex;justify-content:space-between;align-items:center;cursor:pointer;margin-bottom:6px}
 .srvsec .h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em}

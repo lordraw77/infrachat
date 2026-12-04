@@ -214,9 +214,14 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
     emit("route", {"domains": domains})
     tools = S.registry.tools_for(domains)
     system = {"role": "system", "content": agent.build_system_prompt(domains)}
+    limit = agent.max_tool_rounds()
+    rounds = 0
 
     while True:
         if stopped():
+            return
+        if rounds >= limit:
+            emit("error", {"message": agent.tool_rounds_message(limit)})
             return
         t0 = time.perf_counter()
         resp = S.llm.chat.completions.create(
@@ -257,6 +262,7 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
             emit("tool_result", {"id": tc["id"], "name": fn, "sec": round(time.perf_counter() - t1, 2),
                                  "result": result, "error": result.startswith('{"error"')})
             history.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+        rounds += 1
 
 
 # ── App ───────────────────────────────────────────────────────────────────────
@@ -282,6 +288,8 @@ async def guard(request: Request, call_next):
 
 @app.get("/api/status")
 async def status() -> dict:
+    by_domain = S.registry.by_domain  # snapshot: the registry is copy-on-write
+    available = [d for d in S.available if d in by_domain]
     return {
         "provider": S.provider,
         "providers": provider_names(),
@@ -289,9 +297,9 @@ async def status() -> dict:
         "endpoint": S.base if S.provider == "ollama" else agent.PROVIDERS[S.provider]["base_url"],
         "model": S.model,
         "models": await asyncio.to_thread(list_models),
-        "mcp": {d: len(S.registry.by_domain[d]) for d in S.available},
+        "mcp": {d: len(by_domain[d]) for d in available},
         "tools": {d: [{"name": t["function"]["name"], "description": t["function"]["description"]}
-                      for t in S.registry.by_domain[d]] for d in S.available},
+                      for t in by_domain[d]] for d in available},
         "servers": agent.linux_servers(),
     }
 
@@ -317,7 +325,12 @@ async def set_model(request: Request):
     name = (await request.json()).get("model", "")
     if name not in await asyncio.to_thread(list_models):
         return JSONResponse({"error": "model not available for the current provider"}, status_code=400)
-    S.model = name
+    if not S.turn_lock.acquire(blocking=False):  # never change the model in the middle of a turn
+        return JSONResponse({"error": "another request is in progress"}, status_code=409)
+    try:
+        S.model = name
+    finally:
+        S.turn_lock.release()
     return {"model": S.model}
 
 
@@ -412,6 +425,7 @@ async def chat(request: Request):
 
 # ── Configuration ────────────────────────────────────────────────────────────
 STARTERS = {"proxmox": agent.start_proxmox, "linux": agent.start_linux}
+MAX_ROUNDS_CAP = 200
 PVE_FIELDS = ("HOST", "PORT", "USER", "PASSWORD", "VERIFY_SSL", "TOKEN_ID", "TOKEN_SECRET")
 
 
@@ -425,6 +439,7 @@ def mcp_info() -> list[dict]:
     lin_image = os.getenv("UXMCP_MCP_DOCKER_IMAGE", "lordraw/linux-mcp:latest")
     ssh_dir = os.path.expanduser(os.getenv("UXMCP_MCP_SSH_KEY_DIR", "~/.ssh"))
     servers = cfg.read_servers()
+    by_domain = S.registry.by_domain  # snapshot: the registry is copy-on-write
     secret_keys = {"PASSWORD", "TOKEN_SECRET"}
     out = []
     for domain, image, rows, cmd in (
@@ -438,9 +453,9 @@ def mcp_info() -> list[dict]:
             for i, s in enumerate(servers, 1)],
          f"docker run --rm -i --env-file .env -v {ssh_dir}:/root/.ssh:ro -e SERVER_N_* {lin_image}"),
     ):
-        running = domain in S.registry.by_domain
+        running = domain in by_domain
         out.append({"name": domain, "image": image, "status": "active" if running else "unavailable",
-                    "running": running, "tools": len(S.registry.by_domain.get(domain, [])),
+                    "running": running, "tools": len(by_domain.get(domain, [])),
                     "error": S.mcp_errors.get(domain, ""), "command": cmd, "config": rows})
     return out
 
@@ -466,6 +481,8 @@ def config_snapshot() -> dict:
                     "verify_ssl": pve["VERIFY_SSL"], "token_id": pve["TOKEN_ID"],
                     "password_set": bool(pve["PASSWORD"]), "token_secret_set": bool(pve["TOKEN_SECRET"])},
         "linux": {"image": os.getenv("UXMCP_MCP_DOCKER_IMAGE", "lordraw/linux-mcp:latest")},
+        "settings": {"max_tool_rounds": agent.max_tool_rounds(),
+                     "default_max_tool_rounds": agent.DEFAULT_MAX_TOOL_ROUNDS},
         "servers": [cfg.public_server(i, s) for i, s in enumerate(cfg.read_servers(), 1)],
         "mcps": mcp_info(),
     }
@@ -479,20 +496,20 @@ def refresh_active_llm() -> None:
 
 
 def restart_mcp(domain: str) -> None:
-    old = S.registry.clients.pop(domain, None)
-    if old:
-        try:
-            old.close()
-        except Exception:  # noqa: BLE001
-            pass
-    S.registry.by_domain.pop(domain, None)
-    S.registry._route = {k: v for k, v in S.registry._route.items() if v[0] != domain}
+    """Restart one MCP. The new client is started first and swapped in atomically, so readers
+    never see a half-updated registry; the old one is stopped by the swap."""
     S.mcp_errors.pop(domain, None)
     try:
         S.registry.add(domain, STARTERS[domain]())
     except Exception as exc:  # noqa: BLE001
+        S.registry.remove(domain)  # the configuration changed: the old instance is stale
         S.mcp_errors[domain] = str(exc)
-    S.available = list(S.registry.by_domain)
+    S.available = _available()
+
+
+def _available() -> list[str]:
+    by_domain = S.registry.by_domain
+    return [d for d in STARTERS if d in by_domain]
 
 
 def apply_config(fn, restart: str | None = None, refresh_llm: bool = False):
@@ -639,6 +656,19 @@ async def put_proxmox(request: Request):
     return await asyncio.to_thread(apply_config, fn, "proxmox")
 
 
+@app.put("/api/config/settings")
+async def put_settings(request: Request):
+    b = await request.json()
+
+    def fn() -> None:
+        raw = str(b.get("max_tool_rounds", "")).strip()
+        if not raw.isdigit() or not 1 <= int(raw) <= MAX_ROUNDS_CAP:
+            raise cfg.ConfigError(f"max tool-call rounds must be an integer between 1 and {MAX_ROUNDS_CAP}")
+        cfg.set_env({"INFRACHAT_MAX_TOOL_ROUNDS": str(int(raw))})
+
+    return await asyncio.to_thread(apply_config, fn)
+
+
 @app.put("/api/config/linux")
 async def put_linux(request: Request):
     b = await request.json()
@@ -738,7 +768,7 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001
             print(f"    [warn] MCP {domain} unavailable: {exc}", file=sys.stderr)
             S.mcp_errors[domain] = str(exc)
-    S.available = list(S.registry.by_domain)
+    S.available = _available()
     if not S.available:
         print("[error] No MCP available.", file=sys.stderr)
         sys.exit(1)

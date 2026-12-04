@@ -43,6 +43,25 @@ except ImportError:  # pragma: no cover
 P = "PROXMOX_MCP"
 DEBUG = False
 MAX_TOOL_RESULT = 20000
+DEFAULT_MAX_TOOL_ROUNDS = 20
+
+
+def max_tool_rounds() -> int:
+    """Maximum number of tool-call rounds per request (INFRACHAT_MAX_TOOL_ROUNDS, default 20).
+
+    Read on every turn so that changes made from the settings page apply immediately.
+    """
+    try:
+        n = int(os.getenv("INFRACHAT_MAX_TOOL_ROUNDS", ""))
+    except ValueError:
+        return DEFAULT_MAX_TOOL_ROUNDS
+    return n if n > 0 else DEFAULT_MAX_TOOL_ROUNDS
+
+
+def tool_rounds_message(limit: int) -> str:
+    return (f"Stopped after {limit} tool-call rounds without a final answer "
+            "(limit set in Configuration → Settings, INFRACHAT_MAX_TOOL_ROUNDS).")
+
 
 def _first(*names: str, default: str = "") -> str:
     """Return the first non-empty value among the given environment variables."""
@@ -258,41 +277,75 @@ def start_linux() -> MCPClient:
 class ToolRegistry:
     """Collects the tools of several MCP servers and routes calls to the right client."""
 
+    # The three dicts below are copy-on-write: they are never mutated in place, only
+    # replaced by a new dict under self._lock. Readers (the web server's status endpoint,
+    # the agent loop) can therefore read them without locking and always see a consistent
+    # snapshot, even while an MCP is being restarted.
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.clients: dict[str, MCPClient] = {}
         self.by_domain: dict[str, list[dict]] = {}   # domain -> tools in OpenAI format
         self._route: dict[str, tuple[str, str]] = {}  # exposed name -> (domain, original name)
 
     def add(self, domain: str, client: MCPClient) -> int:
-        client.initialize()
-        tools = client.list_tools()
-        self.clients[domain] = client
-        exposed = []
-        for t in tools:
-            name = t["name"]
-            if name in self._route:  # name collision between MCPs: prefix with the domain
-                name = f"{domain}__{name}"
-            self._route[name] = (domain, t["name"])
-            exposed.append({
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": t.get("description", ""),
-                    "parameters": t.get("inputSchema", {"type": "object", "properties": {}}),
-                },
-            })
-        self.by_domain[domain] = exposed
+        """Register (or replace) the MCP of a domain. The slow part runs outside the lock."""
+        try:
+            client.initialize()
+            tools = client.list_tools()
+        except Exception:
+            client.close()  # do not leak the docker process of a client that failed to start
+            raise
+        with self._lock:
+            route = {k: v for k, v in self._route.items() if v[0] != domain}
+            exposed = []
+            for t in tools:
+                name = t["name"]
+                if name in route:  # name collision between MCPs: prefix with the domain
+                    name = f"{domain}__{name}"
+                route[name] = (domain, t["name"])
+                exposed.append({
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": t.get("description", ""),
+                        "parameters": t.get("inputSchema", {"type": "object", "properties": {}}),
+                    },
+                })
+            old = self.clients.get(domain)
+            self._route = route
+            self.clients = {**self.clients, domain: client}
+            self.by_domain = {**self.by_domain, domain: exposed}
+        if old is not None and old is not client:
+            old.close()
         return len(exposed)
 
+    def remove(self, domain: str) -> None:
+        """Unregister the MCP of a domain and stop it."""
+        with self._lock:
+            old = self.clients.get(domain)
+            self._route = {k: v for k, v in self._route.items() if v[0] != domain}
+            self.clients = {k: v for k, v in self.clients.items() if k != domain}
+            self.by_domain = {k: v for k, v in self.by_domain.items() if k != domain}
+        if old is not None:
+            try:
+                old.close()
+            except Exception:  # noqa: BLE001
+                pass
+
     def tools_for(self, domains: list[str]) -> list[dict]:
-        return [t for d in domains for t in self.by_domain.get(d, [])]
+        by_domain = self.by_domain
+        return [t for d in domains for t in by_domain.get(d, [])]
 
     def call(self, name: str, args: dict) -> str:
-        if name not in self._route:
+        route, clients = self._route, self.clients  # one consistent snapshot
+        if name not in route:
             return json.dumps({"error": f"Unknown tool: {name}"})
-        domain, orig = self._route[name]
+        domain, orig = route[name]
+        client = clients.get(domain)
+        if client is None:
+            return json.dumps({"error": f"MCP '{domain}' is not running"})
         try:
-            text = self.clients[domain].call_tool(orig, args)
+            text = client.call_tool(orig, args)
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
         if len(text) > MAX_TOOL_RESULT:
@@ -300,7 +353,7 @@ class ToolRegistry:
         return text
 
     def close(self) -> None:
-        for c in self.clients.values():
+        for c in list(self.clients.values()):
             c.close()
 
 
@@ -465,8 +518,12 @@ def run_turn(llm: OpenAI, model: str, registry: ToolRegistry, domains: list[str]
     history.append({"role": "user", "content": user_input})
     tools = registry.tools_for(domains)
     system = {"role": "system", "content": build_system_prompt(domains)}
+    limit = max_tool_rounds()
+    rounds = 0
 
     while True:
+        if rounds >= limit:
+            return tool_rounds_message(limit)
         t0 = time.perf_counter()
         resp = llm.chat.completions.create(
             model=model,
@@ -502,6 +559,7 @@ def run_turn(llm: OpenAI, model: str, registry: ToolRegistry, domains: list[str]
             stats.tool_times.setdefault(fn, []).append(took)
             print(f"    ✓ {took:.2f}s")
             history.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+        rounds += 1
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────

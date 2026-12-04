@@ -65,6 +65,7 @@ All settings live in `.env` (see [.env.example](.env.example)) and can be edited
 | `INFRACHAT_DATA` | Directory for chat history |
 | `INFRACHAT_MCP_NETWORK` | Docker network for MCP containers (e.g. `host`) |
 | `INFRACHAT_MCP_INIT_TIMEOUT` | MCP startup timeout in seconds (default `300`) |
+| `INFRACHAT_MAX_TOOL_ROUNDS` | Max tool-call rounds per request before the agent is stopped (default `20`, editable in Configuration → General) |
 | `INFRACHAT_PROVIDER_<NAME>_BASE_URL` | Custom OpenAI-compatible provider |
 
 ## Security notes
