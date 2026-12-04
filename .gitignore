@@ -25,3 +25,7 @@ data/
 # Claude Code local files
 .claude/settings.local.json
 .claude/*.old
+
+# Claude Code / graphify
+.claude/
+graphify-out/
