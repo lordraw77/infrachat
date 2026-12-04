@@ -40,6 +40,15 @@ AGENT_PATH = HERE / "mcp_agent.py"
 STATIC_DIR = Path(os.getenv("INFRACHAT_STATIC") or next(
     (p for p in (HERE / "static", HERE / "frontend/dist/frontend/browser") if (p / "index.html").is_file()),
     HERE / "static"))
+def _read_version() -> str:
+    """Release version, single source of truth: the VERSION file (copied into the Docker image)."""
+    try:
+        return (HERE / "VERSION").read_text(encoding="utf-8").strip() or "dev"
+    except OSError:
+        return "dev"
+
+
+VERSION = _read_version()
 DATA_DIR = Path(os.getenv("INFRACHAT_DATA") or HERE / "data")
 CHATS_DIR = DATA_DIR / "chats"
 _SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -374,6 +383,7 @@ async def status() -> dict:
         "tools": {d: [{"name": t["function"]["name"], "description": t["function"]["description"]}
                       for t in by_domain[d]] for d in available},
         "servers": agent.linux_servers(),
+        "version": VERSION,
     }
 
 
@@ -847,6 +857,7 @@ def main() -> None:
     if args.model:
         S.model = args.model
 
+    print(f"[*] InfraChat {VERSION}")
     print(f"[*] LLM: {S.provider} — model: {S.model}")
     for domain, starter in (("proxmox", agent.start_proxmox), ("linux", agent.start_linux)):
         print(f"[*] Starting MCP {domain} …")

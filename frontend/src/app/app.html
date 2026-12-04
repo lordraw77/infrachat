@@ -9,6 +9,7 @@
       <span class="badge" [class.local]="s.local" [class.cloud]="!s.local">
         {{ s.local ? '● local only' : '☁ cloud (' + s.provider + ')' }}
       </span>
+      <span class="meta" style="margin-left:6px" title="InfraChat version">v{{ s.version }}</span>
     </div>
 
     <section>

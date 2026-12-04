@@ -14,8 +14,12 @@ COPY --from=docker:cli /usr/local/bin/docker /usr/local/bin/docker
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY server.py mcp_agent.py config_store.py ./
+COPY server.py mcp_agent.py config_store.py VERSION ./
 COPY --from=frontend /app/dist/frontend/browser ./static
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="InfraChat" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/lordraw77/infrachat"
 ENV INFRACHAT_HOST=0.0.0.0 INFRACHAT_PORT=8765 PYTHONUNBUFFERED=1
 EXPOSE 8765
 CMD ["python", "server.py"]

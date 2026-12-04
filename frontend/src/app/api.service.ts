@@ -10,6 +10,7 @@ export interface Status {
   mcp: Record<string, number>;
   tools: Record<string, { name: string; description: string }[]>;
   servers: string[];
+  version: string;
 }
 
 export interface ProviderCfg {

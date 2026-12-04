@@ -69,6 +69,10 @@ All settings live in `.env` (see [.env.example](.env.example)) and can be edited
 | `INFRACHAT_ALLOWED_ORIGINS` | Comma-separated browser origins accepted behind a reverse proxy that rewrites `Host` (editable in Configuration → General) |
 | `INFRACHAT_PROVIDER_<NAME>_BASE_URL` | Custom OpenAI-compatible provider |
 
+## Versioning
+
+InfraChat follows [semantic versioning](https://semver.org). The current version is in the [VERSION](VERSION) file; it is shown in the GUI, reported by `/api/status` and stored in the image label `org.opencontainers.image.version`. Docker images are tagged with the exact version (`lordraw/infrachat:1.0.0`) and `latest`, and each release has a matching git tag (`v1.0.0`).
+
 ## Behind a reverse proxy
 
 InfraChat rejects state-changing requests whose `Origin` header does not match the `Host` it receives (CSRF / DNS-rebinding protection). Either make the proxy forward the original host (nginx: `proxy_set_header Host $host;`, Caddy and Traefik do it by default) or list the public URL in `INFRACHAT_ALLOWED_ORIGINS`. Do not trust `X-Forwarded-Host` for this: page scripts can set it.
