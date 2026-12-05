@@ -38,7 +38,7 @@ Small models (1-3B parameters) often produce malformed tool calls. Use a larger 
 
 ## Streaming looks broken
 
-Some local models or older servers cannot stream tool calls. InfraChat falls back to a normal request when the server rejects streaming, but if a provider returns garbage while streaming, turn **Stream the model output** off in *Configuration > General*. Behind a proxy, make sure responses are not buffered ([Reverse proxy](reverse-proxy.md)).
+Some local models or older servers cannot stream tool calls. InfraChat falls back to a normal request when the server rejects streaming, but if a provider returns garbage while streaming, turn **Stream the model output** off in *Configuration > General*. If the answer freezes while it is being written, update to 1.1.1 or later (a half-written table used to hang the page). Behind a proxy, make sure responses are not buffered ([Reverse proxy](reverse-proxy.md)).
 
 ## A password with a quote is rejected
 
@@ -47,6 +47,24 @@ A value that contains a `$` together with a `'` or a backslash cannot be stored 
 ## Stop did not stop the operation
 
 Stop abandons the wait immediately, but a tool that already started on a host (a long command, a backup) may keep running there. Check the host, or the Proxmox task list.
+
+## Reading the logs
+
+InfraChat prints timestamped diagnostic lines (`docker compose logs -f infrachat`):
+
+```
+10:13:40 [infrachat] chat: request received (chat 3f2a, streaming=on)
+10:13:40 [infrachat] turn: routed to ['proxmox']
+10:13:40 [infrachat] tool: list_vms called
+10:13:40 [infrachat] tool: list_vms finished in 0.1s
+10:13:42 [infrachat] llm: first token after 1.2s
+10:13:49 [infrachat] llm: stream done in 8.9s — 127 chunks, 116 text deltas, 0 tool calls
+10:13:49 [infrachat] chat: stream closed (116 token events sent to the client)
+```
+
+- A long gap before `routed to` is the routing call; before `first token` it is the model itself (a slow or CPU-only local model).
+- `no text deltas` means the model answered without streaming text; `falling back` means the server rejected streaming.
+- The browser console (F12) also prints `[infrachat] first token at +…s` and `answer at +…s`.
 
 ## Still stuck?
 
