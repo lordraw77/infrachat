@@ -14,6 +14,10 @@ The page has five tabs.
 | --- | --- |
 | **Max tool-call rounds per request** | A *round* is one model response that calls tools. When the limit is reached the request stops with an error. It protects you from models that loop. Default `20`, allowed `1`-`200`. Variable: `INFRACHAT_MAX_TOOL_ROUNDS`. |
 | **Stream the model output** | Show the answer token by token. If a provider or model rejects streaming (some do, especially together with tools) InfraChat falls back to a normal request on its own. Turn it off to always use normal requests. Variable: `INFRACHAT_STREAMING` (`1`/`0`). |
+| **Route requests with keywords first** | Deciding whether a request needs the Proxmox or the Linux tools is done with a keyword heuristic first: instant, no model call. Only when no keyword matches does the model classify the request. Turn it off to **always** ask the model (one extra call per message, but it understands phrasing the keywords miss). Variable: `INFRACHAT_ROUTER_HEURISTIC` (`1`/`0`). |
+| **Cache routing decisions and the model list** | Model routing answers are remembered and reused for the same request, and the model list is kept for 60 s. Shows the backend in use, entries, hits and misses, and a **Clear cache** button. Variable: `INFRACHAT_CACHE` (`1`/`0`). |
+| **Cache lifetime** | Seconds an entry is kept (default 3600). Variable: `INFRACHAT_CACHE_TTL`. |
+| **Redis URL** | Optional. Empty = in-memory cache (lost on restart). With `redis://[:password@]host:6379/0` the cache is shared and persistent; if Redis is unreachable InfraChat falls back to memory without failing. The password is masked in the GUI. Variable: `INFRACHAT_REDIS_URL`. |
 | **Allowed origins (reverse proxy)** | Browser origins accepted in addition to the one matching the `Host` header. See [Reverse proxy](reverse-proxy.md). Variable: `INFRACHAT_ALLOWED_ORIGINS`. |
 
 ## MCP servers
@@ -98,6 +102,10 @@ Defaults are in parentheses.
 | `INFRACHAT_STATIC` | Directory with the built frontend |
 | `INFRACHAT_MAX_TOOL_ROUNDS` | Tool-call rounds per request (`20`) |
 | `INFRACHAT_STREAMING` | `1` to stream tokens, `0` to disable (`1`) |
+| `INFRACHAT_ROUTER_HEURISTIC` | `1` keyword routing first, `0` always ask the model (`1`) |
+| `INFRACHAT_CACHE` | `1` to enable the cache, `0` to disable (`1`) |
+| `INFRACHAT_CACHE_TTL` | Cache lifetime in seconds (`3600`) |
+| `INFRACHAT_REDIS_URL` | Redis URL for a shared cache; empty = in memory |
 | `INFRACHAT_ALLOWED_ORIGINS` | Extra accepted browser origins, comma-separated |
 | `INFRACHAT_MCP_NETWORK` | Docker network for the MCP containers, e.g. `host` if the bridge NAT does not work |
 | `INFRACHAT_MCP_INIT_TIMEOUT` | Seconds to wait for an MCP to start, including the image pull (`300`) |
@@ -105,3 +113,9 @@ Defaults are in parentheses.
 ### Quoting rules for `.env`
 
 Values with spaces, `#` or quotes are quoted automatically when saved from the GUI. One combination is **not supported**: a dollar sign (`$`) together with a single quote (`'`) or a backslash (`\`), because the tools that read `.env` (Docker Compose and python-dotenv) disagree on how to escape `$` inside double quotes. Choose a different value for such a password.
+
+## Redis cache
+
+The bundled `docker-compose.yml` starts a small `redis` service (`redis:7.4-alpine`, 64 MB, no persistence, not published on the host) and points InfraChat to it with `INFRACHAT_REDIS_URL=redis://redis:6379/0`. You can change or clear the URL in *Configuration > General*; with an empty URL, or if Redis is unreachable, the cache works in memory. Only routing decisions and the model list are cached; tool results never are, because infrastructure state changes.
+
+If you run the image on its own (`docker run lordraw/infrachat`), there is no Redis and the cache is in memory unless you set the URL.

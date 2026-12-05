@@ -174,6 +174,30 @@
           automatically; turn this off to always use normal requests.</p>
       </div>
       <div class="field">
+        <label class="check"><input type="checkbox" [(ngModel)]="settings.router_heuristic"> Route requests with keywords first</label>
+        <p class="meta">Choosing between Proxmox and Linux tools is done with a keyword heuristic, which is
+          instant and needs no model call. When no keyword matches (or when this is turned off) the model is
+          asked to classify the request, which adds a round trip to every message.</p>
+      </div>
+      <div class="field">
+        <label class="check"><input type="checkbox" [(ngModel)]="settings.cache_enabled"> Cache routing decisions and the model list</label>
+        <p class="meta">Answers given by the model for routing are remembered and reused for the same request.
+          Currently <b>{{ c.settings.cache.backend }}</b> · {{ c.settings.cache.entries }} entries in memory ·
+          {{ c.settings.cache.hits }} hits / {{ c.settings.cache.misses }} misses.
+          @if (c.settings.cache.error) { <span class="err">Redis: {{ c.settings.cache.error }}</span> }
+          <button type="button" (click)="clearCache()">Clear cache</button></p>
+      </div>
+      <div class="field">
+        <label for="s-ttl">Cache lifetime (seconds)</label>
+        <input id="s-ttl" type="number" min="1" step="1" class="short" [(ngModel)]="settings.cache_ttl" placeholder="3600">
+      </div>
+      <div class="field">
+        <label for="s-redis">Redis URL (optional)</label>
+        <input id="s-redis" [(ngModel)]="settings.redis_url" placeholder="redis://redis:6379/0" autocomplete="off">
+        <p class="meta">Leave empty to keep the cache in memory (lost on restart). With a Redis URL the cache is
+          shared and survives restarts; if Redis is unreachable InfraChat silently falls back to memory.</p>
+      </div>
+      <div class="field">
         <label for="s-origins">Allowed origins (reverse proxy)</label>
         <input id="s-origins" [(ngModel)]="settings.allowed_origins" placeholder="https://chat.example.com">
         <p class="meta">Comma-separated browser origins (scheme + host[:port]) accepted in addition to the one

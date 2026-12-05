@@ -39,7 +39,8 @@ export class ConfigPage {
     { id: 'ssh', label: 'SSH servers' },
   ];
   tab = signal<ConfigTab>(this.loadTab());
-  settings = { max_tool_rounds: '', allowed_origins: '', streaming: true };
+  settings = { max_tool_rounds: '', allowed_origins: '', streaming: true, router_heuristic: true,
+    cache_enabled: true, cache_ttl: '', redis_url: '' };
 
   constructor() {
     this.load();
@@ -71,7 +72,9 @@ export class ConfigPage {
     this.pve = { host: p.host, port: p.port, user: p.user, password: '', verify_ssl: p.verify_ssl,
       token_id: p.token_id, token_secret: '', image: p.image };
     this.linuxImage = c.linux.image;
-    this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming };
+    this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming,
+      router_heuristic: c.settings.router_heuristic, cache_enabled: c.settings.cache.enabled,
+      cache_ttl: String(c.settings.cache.ttl), redis_url: c.settings.cache.redis_url };
   }
 
   /** Run a write, show the outcome and refresh the config + the sidebar. */
@@ -121,6 +124,8 @@ export class ConfigPage {
   saveLinuxImage() {
     this.run('Image saved, MCP restarted', () => this.api.cfg('PUT', '/linux', { image: this.linuxImage }));
   }
+
+  clearCache() { this.run('Cache cleared', () => this.api.cfg('POST', '/cache/clear')); }
 
   restart(name: string) { this.run(`MCP ${name} restarted`, () => this.api.cfg('POST', `/mcp/${name}/restart`)); }
 

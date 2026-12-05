@@ -28,6 +28,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Optional
 
+import cache
 from dotenv import load_dotenv
 from openai import OpenAI
 
@@ -479,10 +480,30 @@ def recent_context(history: list[dict], registry: "ToolRegistry | None" = None,
     return texts, domains
 
 
+def router_heuristic_enabled() -> bool:
+    """Keyword routing first (no model call); INFRACHAT_ROUTER_HEURISTIC=0 always asks the model."""
+    return os.getenv("INFRACHAT_ROUTER_HEURISTIC", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def route_request(llm: OpenAI, model: str, text: str, available: list[str],
                   context: Optional[list[str]] = None, recent_domains: Optional[list[str]] = None) -> list[str]:
     if len(available) == 1:
         return available
+    if router_heuristic_enabled():
+        hit = [d for d in _heuristic_route(text) if d in available]
+        if hit:
+            log_route("heuristic", hit)
+            return hit
+    key = cache.make_key("route", model, ",".join(available), text, "|".join(context or []))
+    cached = cache.CACHE.get(key)
+    if cached:
+        try:
+            hit = [d for d in json.loads(cached) if d in available]
+            if hit:
+                log_route("cache", hit)
+                return hit
+        except ValueError:
+            pass
     chosen: list[str] = []
     prompt = text
     if context:
@@ -501,6 +522,9 @@ def route_request(llm: OpenAI, model: str, text: str, available: list[str],
         m = re.search(r"\{.*\}", raw, re.S)
         if m:
             chosen = [d for d in json.loads(m.group(0)).get("domains", []) if d in available]
+        if chosen:
+            cache.CACHE.set(key, json.dumps(chosen))
+            log_route("model", chosen)
     except Exception as exc:  # noqa: BLE001
         if DEBUG:
             print(f"  [router] LLM failed ({exc}), falling back to heuristics", file=sys.stderr)
@@ -511,6 +535,10 @@ def route_request(llm: OpenAI, model: str, text: str, available: list[str],
     if not chosen and context:
         chosen = [d for d in _heuristic_route(" ".join(context)) if d in available]
     return chosen or available
+
+
+def log_route(how: str, domains: list[str]) -> None:
+    print(f"{time.strftime('%H:%M:%S')} [infrachat] router: {domains} via {how}", flush=True)
 
 
 # ── Multi-line input ───────────────────────────────────────────────────────────

@@ -2,6 +2,12 @@
 
 All notable changes to InfraChat are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-05
+
+### Added
+- **Keyword routing first**: deciding between the Proxmox and Linux tools no longer costs a model call when a keyword matches. A new setting (*Configuration > General*, `INFRACHAT_ROUTER_HEURISTIC`) turns it off to always ask the model.
+- **Cache** for the model's routing decisions and the model list, in memory by default or in **Redis** (`INFRACHAT_REDIS_URL`), with lifetime, statistics and a *Clear cache* button. An unreachable Redis falls back to memory.
+
 ## [1.1.1] - 2026-12-05
 
 ### Fixed

@@ -20,10 +20,8 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 | # | Item | Priority | Effort | Details |
 | --- | --- | --- | --- | --- |
 | P1 | Unbounded conversation history | P1 | M | Every round re-sends the whole history, including tool results of up to 20,000 characters each, so long chats overflow the context window and get slow and expensive. Trim or summarize old tool results, cap by estimated tokens, and keep the newest rounds intact. |
-| P2 | Extra LLM call to route every message | P2 | S | `route_request` asks the LLM before each request. Use the keyword heuristic first and call the LLM only when it is ambiguous; optionally remember the domains per chat. |
 | P3 | Tool calls run sequentially | P2 | S | The MCP client supports concurrent requests by id. Run the independent tool calls of one round in parallel (keep the order of the results). |
 | P4 | Chat list parses every file | P2 | M | `/api/chats` reads and parses the full JSON (history and events) of every chat on each call. Keep a small index with id, title and updated time, and update it in `save_chat`. `save_chat` also rewrites the whole file each turn; consider append-only storage. |
-| P5 | `/api/status` can be slow | P2 | S | It calls `list_models()` every time, and cloud providers have no timeout on `models.list()`. Cache the model list with a TTL, set a request timeout, and refresh in the background. |
 | P6 | Context-size awareness per model | P3 | M | Read the context window of the selected model (Ollama `show`, provider metadata) and use it for the trimming in P1. |
 
 ## Missing features
@@ -39,6 +37,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.2.0:** keyword routing first with a setting to always ask the model, and a cache (memory or Redis) for routing decisions and the model list.
 - **1.1.1:** fixed a page freeze while streaming an incomplete table row; diagnostic log lines and browser timings.
 - **1.1.0:** token streaming (with automatic fallback and a setting to turn it off), a pytest suite and GitHub Actions CI, multi-architecture (`amd64`, `arm64`) image published to Docker Hub on every release with a refreshed overview, GitHub Releases, a documentation site (GitHub Pages) and wiki generated from `docs/`, a user guide with screenshots, demo server and screenshot generator, `package-lock.json`, a reverse-proxy guide.
 - **1.0.0:** see below.

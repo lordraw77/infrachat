@@ -10,7 +10,8 @@ _TMP = Path(tempfile.mkdtemp(prefix="infrachat-tests-"))
 (_TMP / "test.env").write_text("FOO=1\n", encoding="utf-8")
 os.environ["INFRACHAT_DATA"] = str(_TMP / "data")
 os.environ["INFRACHAT_ENV_FILE"] = str(_TMP / "test.env")
-for var in ("INFRACHAT_MAX_TOOL_ROUNDS", "INFRACHAT_ALLOWED_ORIGINS", "INFRACHAT_STREAMING"):
+for var in ("INFRACHAT_MAX_TOOL_ROUNDS", "INFRACHAT_ALLOWED_ORIGINS", "INFRACHAT_STREAMING",
+            "INFRACHAT_ROUTER_HEURISTIC", "INFRACHAT_CACHE", "INFRACHAT_CACHE_TTL", "INFRACHAT_REDIS_URL"):
     os.environ.pop(var, None)
 sys.path.insert(0, str(ROOT))
 
@@ -34,8 +35,10 @@ def reset_state(sv):
     import config_store
 
     config_store.ENV_PATH.write_text("FOO=1\n", encoding="utf-8")
-    for var in ("INFRACHAT_MAX_TOOL_ROUNDS", "INFRACHAT_ALLOWED_ORIGINS", "INFRACHAT_STREAMING"):
+    for var in ("INFRACHAT_MAX_TOOL_ROUNDS", "INFRACHAT_ALLOWED_ORIGINS", "INFRACHAT_STREAMING",
+            "INFRACHAT_ROUTER_HEURISTIC", "INFRACHAT_CACHE", "INFRACHAT_CACHE_TTL", "INFRACHAT_REDIS_URL"):
         os.environ.pop(var, None)
+    sv.cache.CACHE.clear()
     sv.S.sessions.clear()
     sv.S.events.clear()
     sv.S.cancel.clear()

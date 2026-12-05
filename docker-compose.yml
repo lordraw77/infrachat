@@ -9,6 +9,10 @@ services:
     environment:
       INFRACHAT_DATA: /app/data
       INFRACHAT_PROVIDER: ${INFRACHAT_PROVIDER:-ollama}   # ollama | nvidia (can be changed from the GUI)
+      # Shared cache (routing decisions, model list). If Redis is down InfraChat falls back to memory.
+      INFRACHAT_REDIS_URL: ${INFRACHAT_REDIS_URL:-redis://redis:6379/0}
+    depends_on:
+      - redis
     volumes:
       # Docker-in-Docker (socket mode): MCP containers run on the host daemon.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -16,6 +20,18 @@ services:
       - infrachat-data:/app/data   # chat history
       - ./.env:/app/.env
       - ${HOME}/.ssh:/root/.ssh:ro
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: infrachat-redis
+    restart: unless-stopped
+    # Cache only: no persistence needed, bounded memory, not published on the host.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
 volumes:
   infrachat-data:

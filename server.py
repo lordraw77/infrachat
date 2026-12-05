@@ -34,6 +34,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 import uvicorn
 from openai import BadRequestError, UnprocessableEntityError
 
+import cache
 import config_store as cfg
 
 HERE = Path(__file__).resolve().parent
@@ -118,13 +119,24 @@ def ollama_models() -> list[str]:
         return []
 
 
+MODELS_TTL = 60  # seconds: /api/status is polled often and listing models can be slow
+
+
 def list_models() -> list[str]:
+    key = cache.make_key("models", S.provider, S.base, os.getenv("OPENAI_BASE_URL", ""), id(S.llm))
+    cached = cache.CACHE.get(key)
+    if cached:
+        return json.loads(cached)
     if S.provider == "ollama":
-        return ollama_models()
-    try:
-        return sorted(m.id for m in S.llm.models.list())
-    except Exception:  # noqa: BLE001
-        return []
+        models = ollama_models()
+    else:
+        try:
+            models = sorted(m.id for m in S.llm.models.list())
+        except Exception:  # noqa: BLE001
+            models = []
+    if models:  # never cache a failure
+        cache.CACHE.set(key, json.dumps(models), ttl=MODELS_TTL)
+    return models
 
 
 _CUSTOM_RE = re.compile(r"^INFRACHAT_PROVIDER_([A-Z0-9]+)_BASE_URL$")
@@ -671,6 +683,11 @@ def mcp_info() -> list[dict]:
     return out
 
 
+def _mask_url(url: str) -> str:
+    """Hide the password of a redis://user:password@host URL."""
+    return re.sub(r"(://[^:/@]*:)[^@]*@", r"\1" + cfg.MASK + "@", url)
+
+
 def config_snapshot() -> dict:
     providers = []
     for name, p in agent.PROVIDERS.items():
@@ -695,7 +712,9 @@ def config_snapshot() -> dict:
         "settings": {"max_tool_rounds": agent.max_tool_rounds(),
                      "default_max_tool_rounds": agent.DEFAULT_MAX_TOOL_ROUNDS,
                      "allowed_origins": ", ".join(sorted(allowed_origins())),
-                     "streaming": streaming_enabled()},
+                     "streaming": streaming_enabled(),
+                     "router_heuristic": agent.router_heuristic_enabled(),
+                     "cache": {**cache.CACHE.stats(), "redis_url": _mask_url(os.getenv("INFRACHAT_REDIS_URL", ""))}},
         "servers": [cfg.public_server(i, s) for i, s in enumerate(cfg.read_servers(), 1)],
         "mcps": mcp_info(),
     }
@@ -882,6 +901,20 @@ async def put_settings(request: Request):
             upd["INFRACHAT_MAX_TOOL_ROUNDS"] = str(int(raw))
         if "streaming" in b:
             upd["INFRACHAT_STREAMING"] = "1" if b["streaming"] else "0"
+        if "router_heuristic" in b:
+            upd["INFRACHAT_ROUTER_HEURISTIC"] = "1" if b["router_heuristic"] else "0"
+        if "cache_enabled" in b:
+            upd["INFRACHAT_CACHE"] = "1" if b["cache_enabled"] else "0"
+        if "cache_ttl" in b:
+            raw = str(b["cache_ttl"]).strip()
+            if raw and (not raw.isdigit() or not 1 <= int(raw) <= 86400 * 30):
+                raise cfg.ConfigError("cache lifetime must be a number of seconds between 1 and 2592000")
+            upd["INFRACHAT_CACHE_TTL"] = str(int(raw)) if raw else None
+        if "redis_url" in b and cfg.MASK not in str(b["redis_url"] or ""):  # masked = unchanged
+            url = str(b["redis_url"] or "").strip()
+            if url and urlparse(url).scheme not in ("redis", "rediss", "unix"):
+                raise cfg.ConfigError("Redis URL must start with redis://, rediss:// or unix://")
+            upd["INFRACHAT_REDIS_URL"] = url or None
         if "allowed_origins" in b:
             try:
                 origins = sorted({normalize_origin(x) for x in re.split(r"[,\s]+", str(b["allowed_origins"] or "")) if x})
@@ -891,6 +924,11 @@ async def put_settings(request: Request):
         cfg.set_env(upd)
 
     return await asyncio.to_thread(apply_config, fn)
+
+
+@app.post("/api/config/cache/clear")
+async def clear_cache():
+    return await asyncio.to_thread(apply_config, cache.CACHE.clear)
 
 
 @app.put("/api/config/linux")
