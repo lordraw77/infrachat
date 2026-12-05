@@ -46,7 +46,9 @@ export function md(src: string): string {
       continue;
     }
     if (!l.trim()) { i++; continue; }
-    const p: string[] = [];
+    // Always consume the current line: while streaming it can look like a table row that is still
+    // incomplete, which none of the branches above accept (it used to loop forever and freeze the page).
+    const p: string[] = [lines[i++]];
     while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*([-*]|\d+\.)\s|\s*\|)/.test(lines[i])) p.push(lines[i++]);
     out.push('<p>' + inline(p.join('\n')).replace(/\n/g, '<br>') + '</p>');
   }

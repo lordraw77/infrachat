@@ -2,6 +2,14 @@
 
 All notable changes to InfraChat are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-05
+
+### Fixed
+- The page froze while an answer was streaming when the text contained a table row that was not complete yet (for example `| Node | ...` before its separator line): the Markdown renderer looped forever.
+
+### Added
+- Diagnostic log lines (`docker compose logs -f`) for requests, routing, LLM streaming (time to first token, chunks) and tool calls, and matching timings in the browser console.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added
