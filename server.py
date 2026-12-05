@@ -234,6 +234,11 @@ def run_cancellable(fn, cancel: threading.Event, poll: float = 0.25):
     return box["result"]
 
 
+def log(msg: str) -> None:
+    """Timestamped line on stdout (docker logs), flushed immediately."""
+    print(f"{time.strftime('%H:%M:%S')} [infrachat] {msg}", flush=True)
+
+
 def streaming_enabled() -> bool:
     """Token streaming is on by default; INFRACHAT_STREAMING=0 turns it off (Configuration → General)."""
     return os.getenv("INFRACHAT_STREAMING", "1").strip().lower() not in ("0", "false", "no", "off")
@@ -247,8 +252,11 @@ def chat_completion(llm: Any, kwargs: dict, cancel: threading.Event, on_token) -
     Cancelled as soon as `cancel` is set. If the server rejects streaming (some do, especially
     together with tools) it transparently falls back to a plain request."""
     if not streaming_enabled():
+        log("llm: streaming disabled (INFRACHAT_STREAMING=0), plain request")
         return run_cancellable(lambda: llm.chat.completions.create(**kwargs), cancel)
 
+    t0 = time.monotonic()
+    log(f"llm: streaming request to {kwargs.get('model')} ({len(kwargs.get('messages', []))} messages)")
     q: queue.Queue = queue.Queue()
     stop = threading.Event()
 
@@ -256,10 +264,12 @@ def chat_completion(llm: Any, kwargs: dict, cancel: threading.Event, on_token) -
         try:
             try:
                 stream = llm.chat.completions.create(stream=True, stream_options={"include_usage": True}, **kwargs)
-            except (BadRequestError, UnprocessableEntityError):
+            except (BadRequestError, UnprocessableEntityError) as exc:
+                log(f"llm: stream_options rejected ({type(exc).__name__}: {str(exc)[:200]}), retrying without")
                 try:  # some servers reject stream_options
                     stream = llm.chat.completions.create(stream=True, **kwargs)
-                except (BadRequestError, UnprocessableEntityError):  # streaming not supported at all
+                except (BadRequestError, UnprocessableEntityError) as exc2:  # streaming not supported at all
+                    log(f"llm: streaming rejected ({type(exc2).__name__}: {str(exc2)[:200]}), falling back to plain request")
                     q.put(("full", llm.chat.completions.create(**kwargs)))
                     return
             for chunk in stream:
@@ -279,6 +289,8 @@ def chat_completion(llm: Any, kwargs: dict, cancel: threading.Event, on_token) -
     calls: list[dict] = []          # assembled tool calls, in order
     slots: dict[int, int] = {}      # delta index -> position in `calls`
     usage = None
+    n_chunks = n_tokens = 0
+    t_first: float | None = None
     while True:
         try:
             kind, val = q.get(timeout=0.25)
@@ -290,17 +302,24 @@ def chat_completion(llm: Any, kwargs: dict, cancel: threading.Event, on_token) -
         if kind == "idle":
             continue
         if kind == "error":
+            log(f"llm: stream error after {time.monotonic() - t0:.1f}s: {type(val).__name__}: {val}")
             raise val
         if kind == "full":
+            log(f"llm: plain response received after {time.monotonic() - t0:.1f}s (no streaming)")
             return val
         if kind == "end":
             break
+        n_chunks += 1
         if getattr(val, "usage", None):
             usage = val.usage
         if not val.choices:
             continue
         delta = val.choices[0].delta
         if getattr(delta, "content", None):
+            if t_first is None:
+                t_first = time.monotonic() - t0
+                log(f"llm: first token after {t_first:.1f}s")
+            n_tokens += 1
             parts.append(delta.content)
             on_token(delta.content)
         for tc in getattr(delta, "tool_calls", None) or []:
@@ -319,6 +338,8 @@ def chat_completion(llm: Any, kwargs: dict, cancel: threading.Event, on_token) -
                 calls[pos]["name"] += fn.name or ""
                 calls[pos]["arguments"] += fn.arguments or ""
 
+    log(f"llm: stream done in {time.monotonic() - t0:.1f}s — {n_chunks} chunks, {n_tokens} text deltas, "
+        f"{len(calls)} tool calls" + ("" if n_tokens else " (no text deltas: the answer was not streamed)"))
     tool_calls = [types.SimpleNamespace(id=c["id"], type="function",
                                         function=types.SimpleNamespace(name=c["name"], arguments=c["arguments"]))
                   for c in calls] or None
@@ -349,6 +370,7 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
     except Cancelled:
         stopped()
         return
+    log(f"turn: routed to {domains}")
     emit("route", {"domains": domains})
     tools = S.registry.tools_for(domains)
     system = {"role": "system", "content": agent.build_system_prompt(domains)}
@@ -397,6 +419,7 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
                 args = json.loads(tc["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = {}
+            log(f"tool: {fn} called")
             emit("tool_call", {"id": tc["id"], "name": fn, "args": args})
             t1 = time.perf_counter()
             try:
@@ -406,6 +429,7 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
                                      "result": "Cancelled by the user (the operation may still be running on the target)."})
                 stopped()
                 return
+            log(f"tool: {fn} finished in {time.perf_counter() - t1:.1f}s")
             emit("tool_result", {"id": tc["id"], "name": fn, "sec": round(time.perf_counter() - t1, 2),
                                  "result": result, "error": result.startswith('{"error"')})
             history.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
@@ -587,14 +611,21 @@ async def chat(request: Request):
             S.turn_lock.release()
             q.put(None)
 
+    log(f"chat: request received (chat {session}, streaming={'on' if streaming_enabled() else 'off'})")
     threading.Thread(target=worker, daemon=True).start()
 
     async def stream():
+        sent_tokens = 0
         while True:
             item = await asyncio.to_thread(q.get)
             if item is None:
+                log(f"chat: stream closed ({sent_tokens} token events sent to the client)")
                 break
             ev, data = item
+            if ev == "token":
+                sent_tokens += 1
+                if sent_tokens == 1:
+                    log("chat: first token event written to the client")
             yield f"event: {ev}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(stream(), media_type="text/event-stream",

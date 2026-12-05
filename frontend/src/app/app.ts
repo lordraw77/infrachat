@@ -36,6 +36,7 @@ export class App {
   items = signal<Item[]>([]);
   busy = signal(false);
   pending = signal('');
+  private t0 = 0;
   live = signal('');   // text of the answer being streamed, token by token
   liveHtml = computed(() => (this.live() ? md(this.live()) : ''));
   draft = signal('');
@@ -167,6 +168,7 @@ export class App {
     this.busy.set(true);
     this.stopping.set(false);
     this.pending.set('⏳ processing…');
+    this.t0 = performance.now();
     try {
       await this.api.chat(text, this.sid(), e => this.handle(e));
     } catch (e) { this.push({ kind: 'err', text: String((e as Error).message ?? e) }); }
@@ -181,7 +183,10 @@ export class App {
   private handle(e: ChatEvent) {
     switch (e.ev) {
       case 'user': this.push({ kind: 'user', text: e.data.text }); break;
-      case 'token': this.live.update(t => t + e.data.text); break;
+      case 'token':
+        if (!this.live()) console.debug(`[infrachat] first token at +${((performance.now() - this.t0) / 1000).toFixed(1)}s`);
+        this.live.update(t => t + e.data.text);
+        break;
       case 'stopped': this.live.set(''); this.push({ kind: 'meta', text: `⏹ stopped after ${e.data.sec}s` }); break;
       case 'llm': break;
       case 'route': this.pending.set('🧭 MCP: ' + e.data.domains.join(', ') + ' — processing…'); break;
@@ -192,7 +197,9 @@ export class App {
       case 'tool_result':
         this.patch(e.data.id, { done: true, failed: e.data.error, sec: e.data.sec, result: e.data.result });
         break;
-      case 'answer': this.live.set(''); this.push({ kind: 'bot', html: md(e.data.text || '(empty response)') }); break;
+      case 'answer':
+        console.debug(`[infrachat] answer at +${((performance.now() - this.t0) / 1000).toFixed(1)}s`);
+        this.live.set(''); this.push({ kind: 'bot', html: md(e.data.text || '(empty response)') }); break;
       case 'done': this.push({ kind: 'meta', text: `⏱ ${e.data.sec}s · tokens: ${e.data.in} in, ${e.data.out} out` }); break;
       case 'error': this.live.set(''); this.push({ kind: 'err', text: e.data.message }); break;
     }
