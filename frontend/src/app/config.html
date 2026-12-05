@@ -158,26 +158,32 @@
     }
     @case ('general') {
     <h2>General settings</h2>
-    <div class="card">
-      <div class="grid">
-        <label>Max tool-call rounds per request
-          <input type="number" min="1" max="200" step="1" [(ngModel)]="settings.max_tool_rounds"
-            [placeholder]="'' + c.settings.default_max_tool_rounds"></label>
-        <label>Allowed origins (reverse proxy)
-          <input [(ngModel)]="settings.allowed_origins" placeholder="https://chat.example.com"></label>
+    <div class="card form">
+      <div class="field">
+        <label for="s-rounds">Max tool-call rounds per request</label>
+        <input id="s-rounds" type="number" min="1" max="200" step="1" class="short" [(ngModel)]="settings.max_tool_rounds"
+          [placeholder]="'' + c.settings.default_max_tool_rounds">
+        <p class="meta">A round is one model response that calls tools. When the limit is reached the request is
+          stopped with an error, which protects against models that loop on tool calls.
+          Default {{ c.settings.default_max_tool_rounds }}, maximum 200. Applies from the next request.</p>
+      </div>
+      <div class="field">
+        <label class="check"><input type="checkbox" [(ngModel)]="settings.streaming"> Stream the model output</label>
+        <p class="meta">Show the answer token by token while the model writes it. If a provider or model cannot
+          stream (some local models do not stream tool calls), InfraChat falls back to a normal request
+          automatically; turn this off to always use normal requests.</p>
+      </div>
+      <div class="field">
+        <label for="s-origins">Allowed origins (reverse proxy)</label>
+        <input id="s-origins" [(ngModel)]="settings.allowed_origins" placeholder="https://chat.example.com">
+        <p class="meta">Comma-separated browser origins (scheme + host[:port]) accepted in addition to the one
+          matching the Host header. Needed when a reverse proxy rewrites the Host header (otherwise saving and
+          sending fail with "origin not allowed"). If you are locked out, set
+          <span class="mono">INFRACHAT_ALLOWED_ORIGINS</span> in <span class="mono">.env</span> or open the GUI
+          directly on its own address and port.</p>
+      </div>
+      <div class="row">
         <button type="button" class="primary" [disabled]="busy()" (click)="saveSettings()">Save</button>
-      </div>
-      <div class="meta">
-        <b>Tool-call rounds:</b> a round is one model response that calls tools. When the limit is reached the
-        request is stopped with an error, which protects against models that loop on tool calls. Default
-        {{ c.settings.default_max_tool_rounds }}, maximum 200. Applies from the next request.
-      </div>
-      <div class="meta">
-        <b>Allowed origins:</b> comma-separated list of browser origins (scheme + host[:port]) accepted in
-        addition to the one matching the Host header. Needed when a reverse proxy rewrites the Host header
-        (otherwise saving and sending fail with "origin not allowed"). If you are locked out, set
-        <span class="mono">INFRACHAT_ALLOWED_ORIGINS</span> in <span class="mono">.env</span> or open the
-        GUI directly on its own address and port.
       </div>
     </div>
     }

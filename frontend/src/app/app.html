@@ -1,6 +1,6 @@
 <aside>
   <div class="head">
-    <h1>InfraChat</h1>
+    <h1><img class="logo" src="favicon.svg" alt="" width="26" height="26">InfraChat</h1>
     <button id="theme" type="button" title="Change theme" (click)="cycleTheme()">{{ themeLabel() }}</button>
   </div>
 
@@ -100,7 +100,8 @@
         }
       }
     }
-    @if (pending()) { <div class="meta pend">{{ pending() }}</div> }
+    @if (live()) { <div class="msg bot live" [innerHTML]="liveHtml()"></div> }
+    @if (pending() && !live()) { <div class="meta pend">{{ pending() }}</div> }
   </div>
 
   <form (submit)="$event.preventDefault(); submit()">

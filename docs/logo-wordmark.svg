@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 96" role="img" aria-label="InfraChat">
+  <path d="M20 8h56a14 14 0 0 1 14 14v36a14 14 0 0 1-14 14H46L26 90V72h-6A14 14 0 0 1 6 58V22A14 14 0 0 1 20 8z" fill="#050805" stroke="#00ff66" stroke-width="3" stroke-linejoin="round"/>
+  <g stroke="#00ff66" stroke-width="3" stroke-linecap="round" fill="none"><path d="M48 28v10M48 38L31 50M48 38l17 12"/></g>
+  <g fill="#00ff66"><rect x="38" y="16" width="20" height="14" rx="2"/><rect x="21" y="48" width="20" height="14" rx="2"/><rect x="55" y="48" width="20" height="14" rx="2"/></g>
+  <g fill="#050805"><circle cx="44" cy="23" r="2"/><circle cx="27" cy="55" r="2"/><circle cx="61" cy="55" r="2"/></g>
+  <rect x="104" y="14" width="286" height="68" rx="4" fill="#050805"/>
+  <text x="116" y="62" font-family="ui-monospace,'JetBrains Mono','Fira Code',Menlo,Consolas,monospace" font-size="36" font-weight="700" fill="#00ff66">&gt;infrachat<tspan>_</tspan></text>
+</svg>

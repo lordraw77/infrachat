@@ -1,0 +1,107 @@
+# Configuration
+
+Everything lives in a single `.env` file. You can edit it by hand, or from the **Configuration** page, which writes the same file (comments and ordering are preserved, and a backup is kept in the data volume as `env.bak`). Secrets are never shown in the GUI: leave a secret field empty to keep its current value.
+
+> The page needs `.env` to be **writable**. With Docker, mount it read/write (`./.env:/app/.env`). If it is not, the page says so and becomes read-only.
+
+The page has five tabs.
+
+## General
+
+![General settings](assets/screenshots/config-general.png)
+
+| Setting | Meaning |
+| --- | --- |
+| **Max tool-call rounds per request** | A *round* is one model response that calls tools. When the limit is reached the request stops with an error. It protects you from models that loop. Default `20`, allowed `1`-`200`. Variable: `INFRACHAT_MAX_TOOL_ROUNDS`. |
+| **Stream the model output** | Show the answer token by token. If a provider or model rejects streaming (some do, especially together with tools) InfraChat falls back to a normal request on its own. Turn it off to always use normal requests. Variable: `INFRACHAT_STREAMING` (`1`/`0`). |
+| **Allowed origins (reverse proxy)** | Browser origins accepted in addition to the one matching the `Host` header. See [Reverse proxy](reverse-proxy.md). Variable: `INFRACHAT_ALLOWED_ORIGINS`. |
+
+## MCP servers
+
+![MCP servers](assets/screenshots/config-mcp.png)
+
+The two tool servers, with their state (`active`, `stopped`, `unavailable`), tool count and Docker image. **Restart** stops and starts one. Expand *Variables and command* to see exactly which variables and `docker run` command are used. If an MCP failed to start, the error is shown here.
+
+If an MCP process crashes, InfraChat notices immediately and restarts it the next time a tool is needed.
+
+## LLM providers
+
+![LLM providers](assets/screenshots/config-llm.png)
+
+- **ollama**: the host (loopback or private network only, by design) and an optional default model.
+- **Cloud providers** (OpenRouter, Groq, Gemini, Cerebras, Mistral, NVIDIA): paste an API key and optionally a model. A provider appears in the sidebar once it has a key. **Remove key** forgets it.
+- **Add OpenAI-compatible provider**: any server that speaks the OpenAI chat API (LM Studio, vLLM, a corporate gateway...). Give it a name (2-20 characters, `a-z0-9`, starting with a letter), a base URL such as `https://host/v1`, a key (use any value if the server does not check it) and a model.
+
+## Proxmox
+
+![Proxmox settings](assets/screenshots/config-proxmox.png)
+
+Host, port (default `8006`), user, password or **token ID + token secret**, SSL verification and the MCP image. **Save and restart MCP** applies the change immediately.
+
+## SSH servers
+
+![SSH servers](assets/screenshots/config-ssh.png)
+
+One card per Linux host. A server needs a host and a user, plus a password or an SSH key path (inside the container, for example `/root/.ssh/id_ed25519`). Optional fields:
+
+- **Sudo password**, if `sudo` needs one.
+- **VMID (Proxmox)**: ties the host to a Proxmox guest so the agent can reason about both.
+- **Tags**: free labels separated by `,` or `;`.
+
+Saving restarts the Linux MCP. The image used for it can be changed at the bottom of the tab.
+
+## Environment variables
+
+Defaults are in parentheses.
+
+### Proxmox MCP
+
+| Variable | Description |
+| --- | --- |
+| `PROXMOX_MCP_HOST` | Proxmox host name or address |
+| `PROXMOX_MCP_PORT` | API port (`8006`) |
+| `PROXMOX_MCP_USER` | User, e.g. `root@pam` |
+| `PROXMOX_MCP_PASSWORD` | Password (or use a token) |
+| `PROXMOX_MCP_TOKEN_ID`, `PROXMOX_MCP_TOKEN_SECRET` | API token |
+| `PROXMOX_MCP_VERIFY_SSL` | `true` / `false` |
+| `PROXMOX_MCP_DOCKER_IMAGE` | MCP image (`lordraw/proxmox-mcp:latest`) |
+
+### Linux SSH MCP
+
+| Variable | Description |
+| --- | --- |
+| `UXMCP_SERVER_<n>_LABEL`, `_HOST`, `_PORT`, `_USER` | Server `n` (numbering must be contiguous: it stops at the first missing `HOST`) |
+| `UXMCP_SERVER_<n>_PASSWORD`, `_KEY_PATH`, `_SUDO_PASSWORD` | Credentials |
+| `UXMCP_SERVER_<n>_VMID`, `_TAGS` | Proxmox VMID and tags |
+| `UXMCP_MCP_DOCKER_IMAGE` | MCP image (`lordraw/linux-mcp:latest`) |
+| `UXMCP_MCP_SSH_KEY_DIR` | Host directory mounted at `/root/.ssh` in the MCP (`~/.ssh`) |
+
+### LLM providers
+
+| Variable | Description |
+| --- | --- |
+| `PROXMOX_MCP_OLLAMA_HOST` (or `UXMCP_MCP_OLLAMA_HOST`) | Ollama endpoint, loopback or private network only (`http://localhost:11434`) |
+| `OLLAMA_MODEL` | Default Ollama model (`llama3.2:1b`) |
+| `<PROVIDER>_API_KEY` | API key, e.g. `NVIDIA_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `CEREBRAS_API_KEY`, `MISTRAL_API_KEY` |
+| `<PROVIDER>_MODEL` | Model for that provider |
+| `INFRACHAT_PROVIDER_<NAME>_BASE_URL`, `..._DEFAULT_MODEL` | A custom OpenAI-compatible provider |
+
+### InfraChat runtime
+
+| Variable | Description |
+| --- | --- |
+| `INFRACHAT_PROVIDER` | Provider at startup (`ollama`) |
+| `INFRACHAT_HOST`, `INFRACHAT_PORT` | Bind address and port (`127.0.0.1`, `8765`; the Docker image uses `0.0.0.0`) |
+| `INFRACHAT_PUBLISH_PORT` | Host port published by the compose file (`8765`) |
+| `INFRACHAT_DATA` | Directory for chat history (`./data`) |
+| `INFRACHAT_ENV_FILE` | Path of the file the GUI edits (`./.env`) |
+| `INFRACHAT_STATIC` | Directory with the built frontend |
+| `INFRACHAT_MAX_TOOL_ROUNDS` | Tool-call rounds per request (`20`) |
+| `INFRACHAT_STREAMING` | `1` to stream tokens, `0` to disable (`1`) |
+| `INFRACHAT_ALLOWED_ORIGINS` | Extra accepted browser origins, comma-separated |
+| `INFRACHAT_MCP_NETWORK` | Docker network for the MCP containers, e.g. `host` if the bridge NAT does not work |
+| `INFRACHAT_MCP_INIT_TIMEOUT` | Seconds to wait for an MCP to start, including the image pull (`300`) |
+
+### Quoting rules for `.env`
+
+Values with spaces, `#` or quotes are quoted automatically when saved from the GUI. One combination is **not supported**: a value that contains both a single quote (`'`) and a dollar sign (`$`), because the tools that read `.env` (Docker Compose and python-dotenv) disagree on how to escape `$`. Choose a different value for such a password.

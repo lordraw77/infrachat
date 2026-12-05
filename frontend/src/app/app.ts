@@ -36,6 +36,8 @@ export class App {
   items = signal<Item[]>([]);
   busy = signal(false);
   pending = signal('');
+  live = signal('');   // text of the answer being streamed, token by token
+  liveHtml = computed(() => (this.live() ? md(this.live()) : ''));
   draft = signal('');
   theme = signal<Theme>(this.loadTheme());
   themeLabel = computed(() => THEME_LABEL[this.theme()]);
@@ -74,6 +76,7 @@ export class App {
     });
     effect(() => {
       this.items();
+      this.live();
       queueMicrotask(() => { const el = this.log()?.nativeElement; if (el) el.scrollTop = el.scrollHeight; });
     });
     this.loadChats();
@@ -168,6 +171,7 @@ export class App {
       await this.api.chat(text, this.sid(), e => this.handle(e));
     } catch (e) { this.push({ kind: 'err', text: String((e as Error).message ?? e) }); }
     this.pending.set('');
+    this.live.set('');
     this.busy.set(false);
     this.stopping.set(false);
     this.loadChats();
@@ -177,18 +181,20 @@ export class App {
   private handle(e: ChatEvent) {
     switch (e.ev) {
       case 'user': this.push({ kind: 'user', text: e.data.text }); break;
-      case 'stopped': this.push({ kind: 'meta', text: `⏹ stopped after ${e.data.sec}s` }); break;
+      case 'token': this.live.update(t => t + e.data.text); break;
+      case 'stopped': this.live.set(''); this.push({ kind: 'meta', text: `⏹ stopped after ${e.data.sec}s` }); break;
       case 'llm': break;
       case 'route': this.pending.set('🧭 MCP: ' + e.data.domains.join(', ') + ' — processing…'); break;
       case 'tool_call':
+        this.live.set('');  // text streamed before a tool call is not part of the final answer
         this.push({ kind: 'step', id: e.data.id, name: e.data.name, args: JSON.stringify(e.data.args, null, 2) });
         break;
       case 'tool_result':
         this.patch(e.data.id, { done: true, failed: e.data.error, sec: e.data.sec, result: e.data.result });
         break;
-      case 'answer': this.push({ kind: 'bot', html: md(e.data.text || '(empty response)') }); break;
+      case 'answer': this.live.set(''); this.push({ kind: 'bot', html: md(e.data.text || '(empty response)') }); break;
       case 'done': this.push({ kind: 'meta', text: `⏱ ${e.data.sec}s · tokens: ${e.data.in} in, ${e.data.out} out` }); break;
-      case 'error': this.push({ kind: 'err', text: e.data.message }); break;
+      case 'error': this.live.set(''); this.push({ kind: 'err', text: e.data.message }); break;
     }
   }
 }

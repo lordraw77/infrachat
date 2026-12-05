@@ -1,8 +1,9 @@
 # ── Stage 1: build the Angular frontend ───────────────────────────────────────
-FROM node:22-alpine AS frontend
+# The compiled frontend is architecture-independent: build it once on the build host, even for multi-arch images.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
 WORKDIR /app
-COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm install --no-audit --no-fund
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npx ng build
 

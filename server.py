@@ -23,6 +23,7 @@ import socket
 import sys
 import threading
 import time
+import types
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 import uvicorn
+from openai import BadRequestError, UnprocessableEntityError
 
 import config_store as cfg
 
@@ -232,6 +234,98 @@ def run_cancellable(fn, cancel: threading.Event, poll: float = 0.25):
     return box["result"]
 
 
+def streaming_enabled() -> bool:
+    """Token streaming is on by default; INFRACHAT_STREAMING=0 turns it off (Configuration → General)."""
+    return os.getenv("INFRACHAT_STREAMING", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def chat_completion(llm: Any, kwargs: dict, cancel: threading.Event, on_token) -> Any:
+    """Run one chat completion, streaming the text deltas to `on_token` as they arrive.
+
+    Returns an object shaped like a non-streaming response (`.choices[0].message` with `content`
+    and `tool_calls`, plus `.usage`), so the agent loop does not care how it was produced. Raises
+    Cancelled as soon as `cancel` is set. If the server rejects streaming (some do, especially
+    together with tools) it transparently falls back to a plain request."""
+    if not streaming_enabled():
+        return run_cancellable(lambda: llm.chat.completions.create(**kwargs), cancel)
+
+    q: queue.Queue = queue.Queue()
+    stop = threading.Event()
+
+    def worker() -> None:
+        try:
+            try:
+                stream = llm.chat.completions.create(stream=True, stream_options={"include_usage": True}, **kwargs)
+            except (BadRequestError, UnprocessableEntityError):
+                try:  # some servers reject stream_options
+                    stream = llm.chat.completions.create(stream=True, **kwargs)
+                except (BadRequestError, UnprocessableEntityError):  # streaming not supported at all
+                    q.put(("full", llm.chat.completions.create(**kwargs)))
+                    return
+            for chunk in stream:
+                if stop.is_set():
+                    close = getattr(stream, "close", None)
+                    if close:
+                        close()
+                    return
+                q.put(("chunk", chunk))
+            q.put(("end", None))
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+            q.put(("error", exc))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    parts: list[str] = []
+    calls: list[dict] = []          # assembled tool calls, in order
+    slots: dict[int, int] = {}      # delta index -> position in `calls`
+    usage = None
+    while True:
+        try:
+            kind, val = q.get(timeout=0.25)
+        except queue.Empty:
+            kind, val = "idle", None
+        if cancel.is_set():
+            stop.set()
+            raise Cancelled
+        if kind == "idle":
+            continue
+        if kind == "error":
+            raise val
+        if kind == "full":
+            return val
+        if kind == "end":
+            break
+        if getattr(val, "usage", None):
+            usage = val.usage
+        if not val.choices:
+            continue
+        delta = val.choices[0].delta
+        if getattr(delta, "content", None):
+            parts.append(delta.content)
+            on_token(delta.content)
+        for tc in getattr(delta, "tool_calls", None) or []:
+            idx = tc.index if tc.index is not None else len(calls)
+            fn = tc.function
+            pos = slots.get(idx)
+            # Some servers send every call with index 0: a new id means a new call.
+            if pos is not None and tc.id and calls[pos]["id"] and tc.id != calls[pos]["id"]:
+                pos = None
+            if pos is None:
+                slots[idx] = pos = len(calls)
+                calls.append({"id": "", "name": "", "arguments": ""})
+            if tc.id:
+                calls[pos]["id"] = tc.id
+            if fn is not None:
+                calls[pos]["name"] += fn.name or ""
+                calls[pos]["arguments"] += fn.arguments or ""
+
+    tool_calls = [types.SimpleNamespace(id=c["id"], type="function",
+                                        function=types.SimpleNamespace(name=c["name"], arguments=c["arguments"]))
+                  for c in calls] or None
+    message = types.SimpleNamespace(content="".join(parts), tool_calls=tool_calls)
+    return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=usage)
+
+
 def run_turn_events(session: str, user_input: str, emit) -> None:
     """Equivalent of agent.run_turn, but emits events instead of printing."""
     history = ensure_loaded(session)
@@ -269,13 +363,11 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
             return
         t0 = time.perf_counter()
         messages = [system] + history  # snapshot: `history` may be trimmed if the user stops
+        kwargs: dict[str, Any] = {"model": model, "messages": messages}
+        if tools:
+            kwargs.update(tools=tools, tool_choice="auto")
         try:
-            resp = run_cancellable(lambda: llm.chat.completions.create(
-                model=model,
-                messages=messages,
-                tools=tools or None,
-                tool_choice="auto" if tools else None,
-            ), S.cancel)
+            resp = chat_completion(llm, kwargs, S.cancel, lambda text: emit("token", {"text": text}))
         except Cancelled:
             stopped()
             return
@@ -477,7 +569,7 @@ async def chat(request: Request):
 
     def worker() -> None:
         def emit(ev: str, data: dict) -> None:
-            if ev != "llm":
+            if ev not in ("llm", "token"):  # transient events: not part of the saved history
                 S.events.setdefault(session, []).append((ev, data))
             q.put((ev, data))
 
@@ -571,7 +663,8 @@ def config_snapshot() -> dict:
         "linux": {"image": os.getenv("UXMCP_MCP_DOCKER_IMAGE", "lordraw/linux-mcp:latest")},
         "settings": {"max_tool_rounds": agent.max_tool_rounds(),
                      "default_max_tool_rounds": agent.DEFAULT_MAX_TOOL_ROUNDS,
-                     "allowed_origins": ", ".join(sorted(allowed_origins()))},
+                     "allowed_origins": ", ".join(sorted(allowed_origins())),
+                     "streaming": streaming_enabled()},
         "servers": [cfg.public_server(i, s) for i, s in enumerate(cfg.read_servers(), 1)],
         "mcps": mcp_info(),
     }
@@ -756,6 +849,8 @@ async def put_settings(request: Request):
             if not raw.isdigit() or not 1 <= int(raw) <= MAX_ROUNDS_CAP:
                 raise cfg.ConfigError(f"max tool-call rounds must be an integer between 1 and {MAX_ROUNDS_CAP}")
             upd["INFRACHAT_MAX_TOOL_ROUNDS"] = str(int(raw))
+        if "streaming" in b:
+            upd["INFRACHAT_STREAMING"] = "1" if b["streaming"] else "0"
         if "allowed_origins" in b:
             try:
                 origins = sorted({normalize_origin(x) for x in re.split(r"[,\s]+", str(b["allowed_origins"] or "")) if x})

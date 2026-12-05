@@ -30,16 +30,17 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 | # | Item | Priority | Effort | Details |
 | --- | --- | --- | --- | --- |
-| F1 | Token streaming | P1 | M | The README promises streaming, but only events are streamed; the answer arrives whole. Stream the model output over SSE and render it incrementally. |
 | F2 | Chat management | P2 | S | Rename, export (Markdown / JSON), search across chats, pin. The title is currently just the first line of the first message. |
-| F3 | Tests and CI | P1 | M | There are no tests. Cover `config_store`, the MCP client (dead process, timeouts), the tool registry, the router and the API. Run them, plus the frontend build, in CI. |
-| F4 | Reproducible builds | P2 | S | Commit `package-lock.json`, pin versions in `requirements.txt` (currently only `>=`), and pin the base images. |
+| F4 | Reproducible builds | P2 | S | `package-lock.json` is now committed. Still to do: pin versions in `requirements.txt` (currently only `>=`) and pin the base images. |
 | F5 | Structured logging | P2 | S | JSON logs with request and session ids, log level from Configuration. |
 | F6 | Per-server permissions | P3 | M | Mark SSH servers read-only, or allow only a list of tools per server, enforced by the server rather than by the prompt. |
 | F7 | MCP health view | P3 | S | Show last error, uptime and restart count per MCP in the Configuration page, and a manual "test" button that lists the tools. |
 | F8 | Settings from the GUI for the remaining variables | P3 | S | `INFRACHAT_MCP_NETWORK`, `INFRACHAT_MCP_INIT_TIMEOUT` and the tool timeouts are still `.env`-only. |
 
 ## Recently completed
+
+- **1.1.0:** token streaming (with automatic fallback and a setting to turn it off), a pytest suite and GitHub Actions CI, multi-architecture (`amd64`, `arm64`) image published to Docker Hub on every release with a refreshed overview, GitHub Releases, a documentation site (GitHub Pages) and wiki generated from `docs/`, a user guide with screenshots, demo server and screenshot generator, `package-lock.json`, a reverse-proxy guide.
+- **1.0.0:** see below.
 
 - Configurable limit on tool-call rounds per request (Configuration → General).
 - Configuration page split into horizontal tabs.

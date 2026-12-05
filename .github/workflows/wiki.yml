@@ -1,0 +1,52 @@
+name: Wiki
+
+# Keeps the GitHub wiki in sync with docs/. Edit the files in docs/, never the wiki itself.
+# The wiki must have been initialised once (create its first page in the web UI).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "CHANGELOG.md"
+      - "scripts/sync_wiki.py"
+      - "scripts/docs_pages.py"
+      - ".github/workflows/wiki.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Clone the wiki
+        id: clone
+        run: |
+          if git clone "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.wiki.git" wiki; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::The wiki repository does not exist yet. Create its first page once in the web UI (Wiki > Create the first page), then re-run this workflow."
+          fi
+      - name: Generate the pages
+        if: steps.clone.outputs.ready == 'true'
+        run: python scripts/sync_wiki.py wiki
+      - name: Commit and push
+        if: steps.clone.outputs.ready == 'true'
+        working-directory: wiki
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Wiki already up to date"
+          else
+            git commit -m "Sync from docs/ (${GITHUB_SHA::7})"
+            git push
+          fi

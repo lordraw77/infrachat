@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to InfraChat are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
+
+## [1.1.0] - 2026-12-05
+
+### Added
+- **Token streaming**: answers appear token by token with a live cursor. InfraChat falls back to a normal request automatically if the provider rejects streaming; it can be turned off in *Configuration > General*.
+- **Documentation**: a user guide with screenshots, published as a **GitHub Pages** site and as the **GitHub wiki** from the same sources (`docs/`), plus an overview on Docker Hub.
+- **CI/CD**: GitHub Actions for tests, the frontend build, and tagged releases that publish a **multi-architecture** (`linux/amd64`, `linux/arm64`) image to Docker Hub, refresh the Docker Hub overview and create the GitHub Release.
+- **Test suite** (pytest) covering the MCP client, tool registry, router, `.env` handling, the API, **Stop** and streaming.
+- Demo server with fake data and a Playwright script to regenerate the screenshots.
+- InfraChat logo as favicon, web-app icons and in the sidebar.
+- `CHANGELOG.md` and a **Reverse proxy** guide.
+
+### Changed
+- The *General* settings tab is laid out as one field per row, with its explanation underneath.
+- The router keyword heuristic now recognizes plurals (`VMs`, `containers`, `services`, ...).
+
+### Fixed
+- Writing `.env` compared new values with the process environment instead of the file, so removing a variable that was only present in the file did nothing.
+- The error of a crashed MCP now includes its last output; the last stderr lines could previously be missing.
+
+## [1.0.0] - 2026-12-04
+
+First versioned release.
+
+### Added
+- Configurable **limit on tool-call rounds** per request (default 20), in *Configuration > General*.
+- Configuration page organized in **horizontal tabs**.
+- `INFRACHAT_ALLOWED_ORIGINS` for deployments behind a reverse proxy that rewrites `Host`.
+- Semantic versioning: `VERSION` file, shown in the GUI and `/api/status`, image labels.
+
+### Changed
+- The server **starts even when no MCP is available**, so the configuration can be fixed from the GUI; chat answers `503` with guidance.
+- The tool registry is copy-on-write; an MCP restart swaps the new client in atomically.
+- The router uses recent messages and the domains of recent tool calls to resolve follow-ups ("restart it").
+- `.env` values containing a single quote can be saved; the Linux MCP receives its server variables unquoted.
+
+### Fixed
+- A crashed MCP is detected immediately and restarted on the next call instead of hanging for up to 10 minutes.
+- **Stop** interrupts slow model and tool calls.
+- Changing the model during a running request is refused.
+- The process of an MCP that fails to start is no longer leaked.

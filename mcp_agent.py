@@ -154,7 +154,8 @@ class MCPClient:
         self._exited = threading.Event()              # set when the process stdout reaches EOF
         self._stderr_tail: deque[str] = deque(maxlen=5)  # last stderr lines, for error messages
         threading.Thread(target=self._read_loop, daemon=True).start()
-        threading.Thread(target=self._stderr_loop, daemon=True).start()
+        self._stderr_thread = threading.Thread(target=self._stderr_loop, daemon=True)
+        self._stderr_thread.start()
 
     @property
     def dead(self) -> bool:
@@ -162,6 +163,8 @@ class MCPClient:
         return self._exited.is_set() or self._proc.poll() is not None
 
     def _dead_error(self) -> str:
+        if self.dead:  # stderr hits EOF when the process exits: let the reader drain the last lines
+            self._stderr_thread.join(timeout=1)
         tail = " | ".join(self._stderr_tail)
         return f"[{self.name}] MCP process is not running" + (f" (last output: {tail})" if tail else "")
 
@@ -425,15 +428,15 @@ class ToolRegistry:
 
 # ── Router: decides which MCP servers to use ────────────────────────────────────────────
 _PVE_WORDS = re.compile(
-    r"\b(proxmox|pve|vm|vmid|qm|lxc|container|snapshot|backup|cluster|node|ceph|"
-    r"storage|local-lvm|iso|bridge|vmbr\w*|template|ha|replica|pool|sdn|cdrom|"
-    r"create (a |the )?server|virtual machine)\b",
+    r"\b(proxmox|pve|vms?|vmids?|qm|lxc|containers?|snapshots?|backups?|clusters?|nodes?|ceph|"
+    r"storages?|local-lvm|iso|bridges?|vmbr\w*|templates?|ha|replicas?|pools?|sdn|cdrom|"
+    r"create (a |the )?server|virtual machines?)\b",
     re.I,
 )
 _LNX_WORDS = re.compile(
-    r"\b(linux|ssh|systemd|service|apt|dnf|yum|docker|nginx|apache|cron|log|"
-    r"journal|firewall|ufw|user|sudo|password|file|directory|process|disk|"
-    r"mount|package\w*|command|shell|bash|grep)\b",
+    r"\b(linux|ssh|systemd|services?|apt|dnf|yum|docker|nginx|apache|cron|logs?|"
+    r"journal|firewall|ufw|users?|sudo|passwords?|files?|director(?:y|ies)|process(?:es)?|disks?|"
+    r"mount|package\w*|commands?|shell|bash|grep)\b",
     re.I,
 )
 

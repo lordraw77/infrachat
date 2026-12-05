@@ -34,7 +34,7 @@ export interface Config {
     token_id: string; password_set: boolean; token_secret_set: boolean;
   };
   linux: { image: string };
-  settings: { max_tool_rounds: number; default_max_tool_rounds: number; allowed_origins: string };
+  settings: { max_tool_rounds: number; default_max_tool_rounds: number; allowed_origins: string; streaming: boolean };
   servers: ServerCfg[];
   mcps: McpCfg[];
 }
@@ -48,6 +48,7 @@ export type ChatEvent =
   | { ev: 'tool_call'; data: { id: string; name: string; args: unknown } }
   | { ev: 'tool_result'; data: { id: string; name: string; sec: number; result: string; error: boolean } }
   | { ev: 'llm'; data: { sec: number; prompt: number; completion: number } }
+  | { ev: 'token'; data: { text: string } }
   | { ev: 'answer'; data: { text: string } }
   | { ev: 'done'; data: { sec: number; in: number; out: number } }
   | { ev: 'error'; data: { message: string } };

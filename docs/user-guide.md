@@ -1,0 +1,59 @@
+# User guide
+
+## The main screen
+
+![The chat view](assets/screenshots/chat.png)
+
+The **left sidebar** shows the current setup and your chats:
+
+| Area | What it does |
+| --- | --- |
+| **Logo and version** | The running version (`v1.1.0`) and the theme button (`auto`, `light`, `dark`). |
+| **Badge** | `local only` when the model runs on a local or private-network host, `cloud (provider)` otherwise. |
+| **Provider** and **Model** | Switch the LLM provider and model. Changing the provider starts a new chat. |
+| **Active MCPs** | The tool servers that are running and how many tools each exposes. Expand one to see the tool names. |
+| **SSH servers** | The Linux hosts the agent can reach. Expand one for host, port, user, VMID and tags. Use `sort` to order them by name. |
+| **New conversation** / **Configuration** | Start a fresh chat, or open the [configuration pages](configuration.md). |
+| **Chat history** | Every chat is saved. Click to reopen it, `x` to delete it. |
+
+## Asking for things
+
+Type a request at the bottom and press **Enter** (Shift+Enter for a new line). Examples:
+
+- *Which VMs are stopped?*
+- *Check disk usage on docker-01 and list the running containers.*
+- *Snapshot VM 105 before the upgrade.*
+- *Restart nginx on web-01 and show me the last 20 lines of its error log.*
+
+InfraChat first decides whether the request needs Proxmox, Linux or both, and gives the model only those tools. Short follow-ups such as *"now restart it"* work because the router also looks at your recent messages and the tools used just before.
+
+## Watching it work
+
+![Streaming an answer](assets/screenshots/chat-streaming.png)
+
+- Tool calls appear as soon as the model issues them, with a running time and a ✓ or ✗ when they finish.
+- The answer is **streamed token by token** with a blinking cursor. Text the model writes *before* calling a tool is not kept, only the final answer is.
+- Click a tool call to see its **arguments** and the **raw result**.
+
+![Tool calls with their results](assets/screenshots/chat-tools.png)
+
+Below each answer you see the total time and the tokens used.
+
+## Stopping a request
+
+Press **Stop** while a request is running. It interrupts a slow model response or a slow tool within about a second. A tool that has already started may still finish on the target host (InfraChat tells you so), so check long-running operations.
+
+If the model keeps calling tools without finishing, InfraChat stops it after a limit (20 rounds by default) and says so. Change the limit in *Configuration > General*.
+
+## Themes
+
+The theme button cycles through `auto` (follow the system), `light` and `dark`.
+
+![Light theme](assets/screenshots/chat-light.png)
+
+## Good practice
+
+- Start with read-only questions to see how the model behaves.
+- Ask for **confirmation of destructive actions** in your wording ("show me what you would delete first"). The model is told to ask before destructive operations, but this is an instruction, not a hard guard.
+- Prefer a **least-privilege** Proxmox token and SSH users. See [Security](security.md).
+- Small local models can mis-handle tool calls. If answers look wrong, try a larger model or turn streaming off (see [Troubleshooting](troubleshooting.md)).

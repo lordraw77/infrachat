@@ -11,6 +11,8 @@ import re
 import shutil
 from pathlib import Path
 
+from dotenv import dotenv_values
+
 HERE = Path(__file__).resolve().parent
 ENV_PATH = Path(os.getenv("INFRACHAT_ENV_FILE") or HERE / ".env")
 DATA_DIR = Path(os.getenv("INFRACHAT_DATA") or HERE / "data")
@@ -50,9 +52,11 @@ def set_env(updates: dict[str, str | None]) -> None:
         return
     if not env_writable():
         raise ConfigError(f"{ENV_PATH} is not writable (mount .env read/write)")
-    # Only what actually changes: unchanged lines (and their comments) stay intact.
-    vals = {k: (v or None) for k, v in updates.items() if (v or None) != os.environ.get(k)}
+    # Only what actually changes in the file: unchanged lines (and their comments) stay intact.
+    current = dotenv_values(ENV_PATH)
+    vals = {k: (v or None) for k, v in updates.items() if (v or None) != (current.get(k) or None)}
     if not vals:
+        _sync_environ(updates)
         return
     lines = ENV_PATH.read_text(encoding="utf-8").splitlines()
     seen: set[str] = set()
@@ -81,11 +85,15 @@ def set_env(updates: dict[str, str | None]) -> None:
         f.seek(0)
         f.write("\n".join(out) + "\n")
         f.truncate()
-    for k, v in vals.items():
-        if v is None:
-            os.environ.pop(k, None)
-        else:
+    _sync_environ(updates)
+
+
+def _sync_environ(values: dict[str, str | None]) -> None:
+    for k, v in values.items():
+        if v:
             os.environ[k] = v
+        else:
+            os.environ.pop(k, None)
 
 
 def first(*names: str, default: str = "") -> str:
