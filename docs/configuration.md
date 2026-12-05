@@ -104,4 +104,4 @@ Defaults are in parentheses.
 
 ### Quoting rules for `.env`
 
-Values with spaces, `#` or quotes are quoted automatically when saved from the GUI. One combination is **not supported**: a value that contains both a single quote (`'`) and a dollar sign (`$`), because the tools that read `.env` (Docker Compose and python-dotenv) disagree on how to escape `$`. Choose a different value for such a password.
+Values with spaces, `#` or quotes are quoted automatically when saved from the GUI. One combination is **not supported**: a dollar sign (`$`) together with a single quote (`'`) or a backslash (`\`), because the tools that read `.env` (Docker Compose and python-dotenv) disagree on how to escape `$` inside double quotes. Choose a different value for such a password.

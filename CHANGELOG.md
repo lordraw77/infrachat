@@ -18,6 +18,7 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 - The router keyword heuristic now recognizes plurals (`VMs`, `containers`, `services`, ...).
 
 ### Fixed
+- A value ending with (or containing) a backslash, such as `tail\`, was written to `.env` in a form that python-dotenv could not parse, breaking the whole file. Values with a backslash or a quote are now double-quoted with escapes.
 - Writing `.env` compared new values with the process environment instead of the file, so removing a variable that was only present in the file did nothing.
 - The error of a crashed MCP now includes its last output; the last stderr lines could previously be missing.
 

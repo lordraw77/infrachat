@@ -4,15 +4,17 @@ from dotenv import dotenv_values
 import config_store as cs
 
 
-@pytest.mark.parametrize("value", ["it's", "pa'ss\"or\\d#x y", "plain#hash", "sp ace", "q'`;|&", "tail\\"])
+@pytest.mark.parametrize("value", ["it's", "pa'ss\"or\\d#x y", "plain#hash", "sp ace", "q'`;|&", "tail\\",
+                                   "a\\\\b c", "C:\\path with space", "cost $5 only", "x$y#z"])
 def test_values_round_trip_through_the_env_file(value):
     cs.set_env({"SECRET": value})
     assert dotenv_values(cs.ENV_PATH)["SECRET"] == value
 
 
-def test_single_quote_with_dollar_is_rejected_clearly():
+@pytest.mark.parametrize("value", ["a'b$c", "a\\b$c"])
+def test_dollar_with_quote_or_backslash_is_rejected_clearly(value):
     with pytest.raises(cs.ConfigError, match="dollar"):
-        cs.set_env({"X": "a'b$c"})
+        cs.set_env({"X": value})
 
 
 def test_newlines_are_rejected():

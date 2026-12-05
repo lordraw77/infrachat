@@ -32,14 +32,17 @@ def _fmt(value: str) -> str:
         raise ConfigError("values cannot contain newlines")
     if _SAFE.match(value):
         return value
-    if "'" in value:
-        # Single quotes cannot hold a single quote, so use double quotes with \\ and \" escaped.
-        # `$` is the one character the .env readers disagree on (docker compose wants it escaped,
-        # python-dotenv does not), so it cannot be combined with a single quote.
+    if "'" in value or "\\" in value:
+        # Single quotes cannot hold a single quote, and python-dotenv treats \\ and \' inside them as
+        # escapes while docker compose does not, so a value with a quote or a backslash is written
+        # between double quotes with \\ and \" escaped (read identically by both).
+        # `$` is the one character they disagree on in double quotes (compose expands it, python-dotenv
+        # does not), so it cannot be combined with a quote or a backslash.
         if "$" in value:
-            raise ConfigError("values containing both a single quote (') and a dollar sign ($) are not supported")
+            raise ConfigError("values containing a dollar sign ($) together with a single quote (') "
+                              "or a backslash are not supported")
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    return f"'{value}'"
+    return f"'{value}'"  # literal in every parser, `$` included
 
 
 def env_writable() -> bool:

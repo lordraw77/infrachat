@@ -42,7 +42,7 @@ Some local models or older servers cannot stream tool calls. InfraChat falls bac
 
 ## A password with a quote is rejected
 
-A value that contains both `'` and `$` cannot be stored safely in `.env` (see [Configuration](configuration.md#quoting-rules-for-env)). Change the password or avoid one of the two characters.
+A value that contains a `$` together with a `'` or a backslash cannot be stored safely in `.env` (see [Configuration](configuration.md#quoting-rules-for-env)). Change the password or avoid one of those characters.
 
 ## Stop did not stop the operation
 
