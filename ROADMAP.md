@@ -37,6 +37,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.3.0:** conversation navigation rail and a chat view that no longer jumps while you read.
 - **1.2.0:** keyword routing first with a setting to always ask the model, and a cache (memory or Redis) for routing decisions and the model list.
 - **1.1.1:** fixed a page freeze while streaming an incomplete table row; diagnostic log lines and browser timings.
 - **1.1.0:** token streaming (with automatic fallback and a setting to turn it off), a pytest suite and GitHub Actions CI, multi-architecture (`amd64`, `arm64`) image published to Docker Hub on every release with a refreshed overview, GitHub Releases, a documentation site (GitHub Pages) and wiki generated from `docs/`, a user guide with screenshots, demo server and screenshot generator, `package-lock.json`, a reverse-proxy guide.

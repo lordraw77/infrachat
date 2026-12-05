@@ -80,12 +80,13 @@
 @if (view() === 'config') {
   <div class="cfgwrap"><app-config (changed)="onConfigChanged()" (close)="view.set('chat')" /></div>
 } @else {
-  <div id="log" #log>
+  <div class="logwrap">
+  <div id="log" #log (scroll)="onScroll()">
     @for (i of items(); track $index) {
       @switch (i.kind) {
-        @case ('user') { <div class="msg user">{{ i.text }}</div> }
-        @case ('bot') { <div class="msg bot" [innerHTML]="i.html"></div> }
-        @case ('err') { <div class="msg bot err">{{ i.text }}</div> }
+        @case ('user') { <div class="msg user" [attr.data-i]="$index">{{ i.text }}</div> }
+        @case ('bot') { <div class="msg bot" [attr.data-i]="$index" [innerHTML]="i.html"></div> }
+        @case ('err') { <div class="msg bot err" [attr.data-i]="$index">{{ i.text }}</div> }
         @case ('meta') { <div class="meta">{{ i.text }}</div> }
         @case ('step') {
           <div class="step" [class.fail]="i.failed">
@@ -102,6 +103,22 @@
     }
     @if (live()) { <div class="msg bot live" [innerHTML]="liveHtml()"></div> }
     @if (pending() && !live()) { <div class="meta pend">{{ pending() }}</div> }
+  </div>
+  @if (marks().length > 1) {
+    <nav class="rail" aria-label="Conversation navigation">
+      <button type="button" class="rail-btn" title="Previous message" aria-label="Previous message" (click)="stepMark(-1)">⌃</button>
+      <div class="ticks">
+        @for (m of marks(); track m.idx; let k = $index) {
+          <button type="button" class="tick" [class.user]="m.kind === 'user'" [class.err]="m.kind === 'err'"
+            [class.on]="k === active()" [title]="m.tip" [attr.aria-label]="m.tip" (click)="goMark(k)"></button>
+        }
+      </div>
+      <button type="button" class="rail-btn" title="Next message" aria-label="Next message" (click)="stepMark(1)">⌄</button>
+    </nav>
+  }
+  @if (!atBottom()) {
+    <button type="button" class="to-bottom" title="Jump to the latest message" aria-label="Jump to the latest message" (click)="toBottom()">↓</button>
+  }
   </div>
 
   <form (submit)="$event.preventDefault(); submit()">

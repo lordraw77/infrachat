@@ -2,6 +2,14 @@
 
 All notable changes to InfraChat are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-05
+
+### Added
+- **Conversation navigation rail** next to the scroll bar: previous/next message buttons, one tick per message (your messages, answers, errors) with the current one highlighted, click to jump, and a floating button to jump to the latest message.
+
+### Changed
+- The chat view only follows the answer while it is at the bottom: scrolling up to re-read something is no longer undone by every streamed token.
+
 ## [1.2.0] - 2026-12-05
 
 ### Added

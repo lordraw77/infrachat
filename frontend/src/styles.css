@@ -25,7 +25,8 @@ details li{margin:2px 0;word-break:break-all}
 #theme{padding:3px 10px;font-size:13px}
 .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
 main{flex:1;display:flex;flex-direction:column;min-width:0}
-#log{flex:1;overflow:auto;padding:20px max(16px,calc((100% - 860px)/2));display:flex;flex-direction:column;gap:14px}
+.logwrap{flex:1;min-height:0;position:relative;display:flex}
+#log{flex:1;min-width:0;overflow:auto;padding:20px max(16px,calc((100% - 860px)/2));display:flex;flex-direction:column;gap:14px}
 .msg{padding:10px 14px;border-radius:2px;max-width:100%;overflow-wrap:anywhere}
 .msg.user{background:var(--user);align-self:flex-end;white-space:pre-wrap;max-width:85%}
 .msg.bot{background:var(--panel);border:1px solid var(--bd)}
@@ -113,3 +114,20 @@ form::before{content:"$";color:var(--acc);align-self:center}
 .chat.active .t::before{content:"> ";color:var(--acc)}
 .card{border-radius:2px}
 *{scrollbar-width:thin;scrollbar-color:var(--bd) transparent}
+
+/* scroll rail: one tick per message, previous/next, jump to the latest */
+.rail{position:absolute;right:10px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;align-items:center;gap:4px;
+  padding:6px 4px;background:var(--panel);border:1px solid var(--bd);border-radius:14px;max-height:70%;opacity:.55;transition:opacity .15s}
+.rail:hover,.rail:focus-within{opacity:1}
+.rail-btn{border:0;background:none;padding:0 6px;line-height:1;font-size:16px;color:var(--mut)}
+.rail-btn:hover{color:var(--acc)}
+.ticks{display:flex;flex-direction:column;align-items:center;gap:3px;overflow:auto;scrollbar-width:none;min-height:0}
+.tick{flex:none;width:12px;height:5px;padding:0;border:0;border-radius:2px;background:var(--mut);opacity:.7}
+.tick.user{width:7px;opacity:.4}
+.tick.err{background:var(--err)}
+.tick:hover{opacity:1;background:var(--acc)}
+.tick.on{background:var(--acc);opacity:1;width:16px;height:6px}
+.to-bottom{position:absolute;right:16px;bottom:16px;width:34px;height:34px;padding:0;border-radius:50%;font-size:18px;line-height:1;
+  background:var(--panel);box-shadow:0 2px 8px rgba(0,0,0,.35)}
+.to-bottom:hover{border-color:var(--acc);color:var(--acc)}
+@media (max-width:760px){.rail{display:none}}

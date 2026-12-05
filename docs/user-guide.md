@@ -31,6 +31,8 @@ InfraChat first decides whether the request needs Proxmox, Linux or both, and gi
 
 ![Streaming an answer](assets/screenshots/chat-streaming.png)
 
+**Navigating long conversations.** A small rail at the right edge of the chat has one tick per message: click a tick to jump to it, use the arrows for the previous or next message, and the round button at the bottom to return to the latest one. While you scroll up to re-read something the view stays where it is, even if the model is still writing.
+
 - Tool calls appear as soon as the model issues them, with a running time and a ✓ or ✗ when they finish.
 - The answer is **streamed token by token** with a blinking cursor. Text the model writes *before* calling a tool is not kept, only the final answer is.
 - Click a tool call to see its **arguments** and the **raw result**.

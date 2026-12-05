@@ -65,6 +65,13 @@ export class App {
   });
 
   sid = signal(uuid());
+  private stick = true;                // the view follows new content while it is at the bottom
+  atBottom = signal(true);
+  active = signal(0);                   // index in marks() of the message at the top of the view
+  /** One entry per user message / answer: what the scroll rail shows. `idx` is the position in items(). */
+  marks = computed(() => this.items()
+    .map((it, idx) => ({ idx, kind: it.kind, tip: it.kind === 'user' ? (it.text ?? '').slice(0, 70) : it.kind === 'err' ? 'error' : 'answer' }))
+    .filter(m => m.kind === 'user' || m.kind === 'bot' || m.kind === 'err'));
   private log = viewChild<ElementRef<HTMLElement>>('log');
   private input = viewChild<ElementRef<HTMLTextAreaElement>>('input');
 
@@ -78,10 +85,51 @@ export class App {
     effect(() => {
       this.items();
       this.live();
-      queueMicrotask(() => { const el = this.log()?.nativeElement; if (el) el.scrollTop = el.scrollHeight; });
+      queueMicrotask(() => {
+        const el = this.log()?.nativeElement;
+        if (el && this.stick) el.scrollTop = el.scrollHeight;  // follow the answer unless the user scrolled up
+        this.onScroll();
+      });
     });
     this.loadChats();
     this.refresh().catch(e => this.push({ kind: 'err', text: 'Status error: ' + e.message }));
+  }
+
+  onScroll() {
+    const el = this.log()?.nativeElement;
+    if (!el) return;
+    const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    this.stick = bottom;
+    this.atBottom.set(bottom);
+    const marks = this.marks();
+    let a = 0;
+    el.querySelectorAll<HTMLElement>('[data-i]').forEach(n => {
+      if (n.offsetTop - el.offsetTop - el.scrollTop <= 40) {
+        const k = marks.findIndex(m => m.idx === Number(n.dataset['i']));
+        if (k >= 0) a = k;
+      }
+    });
+    this.active.set(bottom && marks.length ? marks.length - 1 : a);
+  }
+
+  goMark(k: number) {
+    const el = this.log()?.nativeElement;
+    const m = this.marks()[k];
+    if (!el || !m) return;
+    const n = el.querySelector<HTMLElement>(`[data-i="${m.idx}"]`);
+    if (n) el.scrollTo({ top: n.offsetTop - el.offsetTop - 12, behavior: 'smooth' });
+  }
+
+  stepMark(d: -1 | 1) {
+    const k = this.active() + d;
+    if (k < 0) this.goMark(0);
+    else if (k >= this.marks().length) this.toBottom();
+    else this.goMark(k);
+  }
+
+  toBottom() {
+    const el = this.log()?.nativeElement;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }
 
   private loadTheme(): Theme {
@@ -102,6 +150,7 @@ export class App {
   async loadChats() { this.chats.set(await this.api.chats().catch(() => [])); }
 
   async openChat(id: string) {
+    this.stick = true;
     if (this.busy() || id === this.sid()) return;
     try {
       const c = await this.api.getChat(id);
@@ -143,6 +192,7 @@ export class App {
   }
 
   newChat() {
+    this.stick = true;
     if (this.busy()) return;
     this.sid.set(uuid());
     this.items.set([]);
@@ -160,6 +210,7 @@ export class App {
   }
 
   async submit() {
+    this.stick = true;
     const text = this.draft().trim();
     if (!text || this.busy()) return;
     const ta = this.input()?.nativeElement;
