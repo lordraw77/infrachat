@@ -114,8 +114,11 @@
 
     }
     @case ('ssh') {
-    <h2>SSH servers ({{ c.servers.length }})</h2>
-    @for (s of c.servers; track s.index) {
+    <div class="row">
+      <h2 class="grow">SSH servers ({{ c.servers.length }})</h2>
+      <button type="button" class="mini" (click)="cycleSort()" title="Sort by name">{{ sortLabel() }}</button>
+    </div>
+    @for (s of servers(); track s.index) {
       <div class="card row">
         <strong>{{ s.label }}</strong>
         <span class="meta mono">{{ s.user }}&#64;{{ s.host }}:{{ s.port }}</span>
@@ -166,6 +169,15 @@
         <p class="meta">A round is one model response that calls tools. When the limit is reached the request is
           stopped with an error, which protects against models that loop on tool calls.
           Default {{ c.settings.default_max_tool_rounds }}, maximum 200. Applies from the next request.</p>
+      </div>
+      <div class="field">
+        <label for="s-llmto">Provider timeout (seconds)</label>
+        <input id="s-llmto" type="number" min="10" step="10" class="short" [(ngModel)]="settings.llm_timeout"
+          [placeholder]="'' + c.settings.default_llm_timeout">
+        <p class="meta">How long to wait for the model provider before giving up: for a streamed answer, the longest
+          silence between two pieces of text; for a plain request, the whole reply. Slow local models (CPU only,
+          thinking models) may need more. Default {{ c.settings.default_llm_timeout }} s (10 minutes). Applies from the
+          next request.</p>
       </div>
       <div class="field">
         <label class="check"><input type="checkbox" [(ngModel)]="settings.streaming"> Stream the model output</label>

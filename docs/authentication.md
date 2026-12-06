@@ -25,7 +25,7 @@ There are **no internal permissions**: if you can sign in, you can do everything
 
 ## Using it
 
-- **Sign in / sign out**: the sidebar shows who you are; the power button signs you out. A session stays open while you use it and expires after 12 hours of inactivity (*Configuration > Authentication*).
+- **Sign in / sign out**: the sidebar shows who you are; the power button signs you out. A session stays open while you use it and expires after **12 hours of inactivity** by default; change it in *Configuration > Authentication* (*Session length*, `INFRACHAT_SESSION_HOURS`, 1 to 2160 hours). The change applies to existing sessions as they are used.
 - **Profile**: click your name to change your full name and email, and your **password** (current password required; your other sessions are signed out).
 - **Users**: the *Users* page lists every account with an online/offline indicator, and lets you add a user, edit name and email, reset someone's password (their sessions are signed out) and delete an account. You cannot delete yourself, and the **service account** (the directory admin used by InfraChat) is protected.
 
@@ -49,7 +49,7 @@ Usernames are 2 to 32 characters (letters, digits, `.`, `-`, `_`), stored in low
 | Directory type | `INFRACHAT_LDAP_FLAVOR` | `lldap` (or `generic`) |
 | lldap web URL | `INFRACHAT_LLDAP_URL` | `http://lldap:17170` |
 | Self-registration | `INFRACHAT_ALLOW_REGISTRATION` | `1` |
-| Session length (hours) | `INFRACHAT_SESSION_HOURS` | `12` |
+| Session length (hours of inactivity) | `INFRACHAT_SESSION_HOURS` | `12` |
 
 ## Using your own LDAP server
 

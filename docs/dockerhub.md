@@ -94,6 +94,7 @@ The server starts even without a valid configuration; open **Configuration** in 
 | `NVIDIA_API_KEY`, `NVIDIA_MODEL` | NVIDIA cloud provider |
 | `INFRACHAT_PROVIDER` | Provider at startup: `ollama` or `nvidia` |
 | `INFRACHAT_MAX_TOOL_ROUNDS` | Tool-call rounds per request (default `20`) |
+| `INFRACHAT_LLM_TIMEOUT` | Seconds to wait for the model provider (default `600`) |
 | `INFRACHAT_STREAMING` | `1` (default) or `0` to disable token streaming |
 | `INFRACHAT_LDAP_URL`, `INFRACHAT_LDAP_BIND_PASSWORD` | LDAP directory for sign-in (the compose file runs lldap) |
 | `INFRACHAT_ALLOWED_ORIGINS` | Browser origins accepted behind a reverse proxy |

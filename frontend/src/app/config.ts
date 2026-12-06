@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, effect, inject, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService, Config } from './api.service';
 
@@ -30,6 +30,16 @@ export class ConfigPage {
   linuxImage = '';
   srv = emptyServer();
   editing = signal<number | null>(null);
+  serverSort = signal<'none' | 'asc' | 'desc'>('none');
+  sortLabel = computed(() => ({ none: '⇅ sort', asc: '↓ A→Z', desc: '↑ Z→A' })[this.serverSort()]);
+  servers = computed(() => {
+    const list = this.cfg()?.servers ?? [];
+    const d = this.serverSort();
+    if (d === 'none') return list;
+    const k = d === 'asc' ? 1 : -1;
+    return [...list].sort((x, y) => k * x.label.localeCompare(y.label, undefined, { numeric: true, sensitivity: 'base' }));
+  });
+  cycleSort() { this.serverSort.update(d => (d === 'none' ? 'asc' : d === 'asc' ? 'desc' : 'none')); }
 
   tabs: { id: ConfigTab; label: string }[] = [
     { id: 'general', label: 'General' },
@@ -42,7 +52,7 @@ export class ConfigPage {
   tab = signal<ConfigTab>(this.loadTab());
   authForm = { enabled: true, url: '', base_dn: '', users_dn: '', bind_dn: '', bind_password: '', flavor: 'lldap', lldap_url: '',
     registration: true, session_hours: '12' };
-  settings = { max_tool_rounds: '', allowed_origins: '', streaming: true, router_heuristic: true,
+  settings = { max_tool_rounds: '', llm_timeout: '', allowed_origins: '', streaming: true, router_heuristic: true,
     cache_enabled: true, cache_ttl: '', redis_url: '' };
 
   constructor() {
@@ -78,7 +88,7 @@ export class ConfigPage {
     const a = c.auth;
     this.authForm = { enabled: a.enabled, url: a.url, base_dn: a.base_dn, users_dn: a.users_dn, bind_dn: a.bind_dn, bind_password: '',
       flavor: a.flavor, lldap_url: a.lldap_url, registration: a.registration, session_hours: String(a.session_hours) };
-    this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming,
+    this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), llm_timeout: String(c.settings.llm_timeout), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming,
       router_heuristic: c.settings.router_heuristic, cache_enabled: c.settings.cache.enabled,
       cache_ttl: String(c.settings.cache.ttl), redis_url: c.settings.cache.redis_url };
   }

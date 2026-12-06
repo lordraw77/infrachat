@@ -267,3 +267,21 @@ def test_concurrent_turns_but_exclusive_configuration(sv):
     assert g.enter() is False                     # and chats wait for the configuration
     g.release()
     assert g.enter()
+
+
+def test_session_cookie_slides_with_use(sv, auth, monkeypatch):
+    c = new_client(sv)
+    register(c, "mona1")
+    tok = c.cookies.get(sv.COOKIE)
+    sv.store.STORE.execute("UPDATE sessions SET last_seen=last_seen-100")      # idle for a while
+    r = c.get("/api/chats")
+    assert r.status_code == 200 and tok in r.headers.get("set-cookie", "") and "Max-Age=43200" in r.headers["set-cookie"]
+
+
+def test_session_length_is_configurable(sv, auth):
+    c = new_client(sv)
+    register(c, "nina1")
+    assert c.put("/api/config/auth", json={"session_hours": "2"}).status_code == 200
+    assert sv.session_ttl() == 7200
+    assert c.put("/api/config/auth", json={"session_hours": "0"}).status_code == 400
+    assert c.get("/api/config").json()["auth"]["session_hours"] == 2

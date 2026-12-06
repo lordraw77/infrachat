@@ -36,6 +36,10 @@ The OpenAI-compatible endpoint of Ollama does not let InfraChat set the context 
 
 Small models (1-3B parameters) often produce malformed tool calls. Use a larger model (7-8B or more). The **tool-call round limit** stops a loop after 20 rounds by default.
 
+## "Request timed out" from the model
+
+A slow model (a local model on CPU, a large "thinking" model) can take longer than the provider timeout. Raise **Provider timeout** in *Configuration > General* (default 600 seconds; for streamed answers it is the silence allowed between two pieces of text). InfraChat retries a failed provider call once.
+
 ## Streaming looks broken
 
 Some local models or older servers cannot stream tool calls. InfraChat falls back to a normal request when the server rejects streaming, but if a provider returns garbage while streaming, turn **Stream the model output** off in *Configuration > General*. If the answer freezes while it is being written, update to 1.1.1 or later (a half-written table used to hang the page). Behind a proxy, make sure responses are not buffered ([Reverse proxy](reverse-proxy.md)).

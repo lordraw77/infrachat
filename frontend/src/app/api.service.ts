@@ -34,7 +34,7 @@ export interface Config {
     token_id: string; password_set: boolean; token_secret_set: boolean;
   };
   linux: { image: string };
-  settings: { max_tool_rounds: number; default_max_tool_rounds: number; allowed_origins: string; streaming: boolean;
+  settings: { max_tool_rounds: number; default_max_tool_rounds: number; llm_timeout: number; default_llm_timeout: number; allowed_origins: string; streaming: boolean;
     router_heuristic: boolean;
     cache: { enabled: boolean; backend: 'memory' | 'redis'; entries: number; hits: number; misses: number; ttl: number; error: string; redis_url: string } };
   servers: ServerCfg[];
@@ -57,9 +57,10 @@ export interface AuditFilters {
   q?: string; user?: string; category?: string; action?: string; status?: string; chat?: string; since?: string; until?: string;
 }
 
-export interface ChatInfo { id: string; title: string; updated: number }
+export interface ChatInfo { id: string; title: string; updated: number; running?: boolean }
 
 export type ChatEvent =
+  | { ev: 'snapshot'; data: { events: [string, unknown][]; live: string } }
   | { ev: 'user'; data: { text: string } }
   | { ev: 'stopped'; data: { sec: number } }
   | { ev: 'route'; data: { domains: string[]; via?: string } }
@@ -143,7 +144,8 @@ export class ApiService {
   setModel = (model: string) => this.post<{ model: string }>('/api/model', { model });
   stop = (session: string) => this.post<{ ok: boolean }>('/api/stop', { session });
   chats = () => this.json<ChatInfo[]>('/api/chats');
-  getChat = (id: string) => this.json<{ id: string; title: string; events: [string, unknown][] }>('/api/chats/' + id);
+  getChat = (id: string) =>
+    this.json<{ id: string; title: string; events: [string, unknown][]; running: boolean; live: string }>('/api/chats/' + id);
   deleteChat = (id: string) => this.json<{ ok: boolean }>('/api/chats/' + id, { method: 'DELETE' });
 
   /** Streaming chat (SSE over POST, hence fetch rather than EventSource). */
@@ -153,6 +155,15 @@ export class ApiService {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message, session }),
     });
+    await this.readEvents(r, onEvent);
+  }
+
+  /** Join a request that is still running on the server (after a page change or a reload). */
+  async attach(session: string, onEvent: (e: ChatEvent) => void): Promise<void> {
+    await this.readEvents(await fetch(`/api/chats/${session}/attach`), onEvent);
+  }
+
+  private async readEvents(r: Response, onEvent: (e: ChatEvent) => void): Promise<void> {
     if (r.status === 401) this.unauthorized.set(true);
     if (!r.ok || !r.body) {
       const b = await r.json().catch(() => ({}));

@@ -25,6 +25,21 @@ type Theme = 'auto' | 'light' | 'dark';
 const THEMES: Theme[] = ['auto', 'light', 'dark'];
 const THEME_LABEL: Record<Theme, string> = { auto: '🌓 Auto', light: '☀️ Light', dark: '🌙 Dark' };
 
+/** Everything about one conversation on screen. Each chat has its own, so a request keeps running (and
+ *  keeps filling its own state) while you look at another page or another chat. */
+class ChatState {
+  items = signal<Item[]>([]);
+  live = signal('');       // text of the answer being streamed, token by token
+  pending = signal('');
+  busy = signal(false);
+  stopping = signal(false);
+  t0 = 0;
+  push(i: Item) { this.items.update(a => [...a, i]); }
+  patch(id: string, p: Partial<Item>) {
+    this.items.update(a => a.map(i => (i.kind === 'step' && i.id === id ? { ...i, ...p } : i)));
+  }
+}
+
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
 
 @Component({
@@ -37,11 +52,13 @@ export class App {
   private api = inject(ApiService);
 
   status = signal<Status | null>(null);
-  items = signal<Item[]>([]);
-  busy = signal(false);
-  pending = signal('');
-  private t0 = 0;
-  live = signal('');   // text of the answer being streamed, token by token
+  private states = new Map<string, ChatState>();
+  private cur = signal(new ChatState());   // the chat on screen
+  items = computed(() => this.cur().items());
+  busy = computed(() => this.cur().busy());
+  pending = computed(() => this.cur().pending());
+  live = computed(() => this.cur().live());
+  stopping = computed(() => this.cur().stopping());
   liveHtml = computed(() => (this.live() ? md(this.live()) : ''));
   draft = signal('');
   theme = signal<Theme>(this.loadTheme());
@@ -51,16 +68,6 @@ export class App {
   user = signal<User | null>(null);   // null = not signed in (while authentication is on)
   ready = signal(false);
   chats = signal<ChatInfo[]>([]);
-  stopping = signal(false);
-  serverSort = signal<'none' | 'asc' | 'desc'>('none');
-  servers = computed(() => {
-    const list = (this.status()?.servers ?? []).map(parseServer);
-    const d = this.serverSort();
-    if (d === 'none') return list;
-    const k = d === 'asc' ? 1 : -1;
-    return [...list].sort((x, y) => k * x.label.localeCompare(y.label, undefined, { numeric: true, sensitivity: 'base' }));
-  });
-  sortLabel = computed(() => ({ none: '⇅ sort', asc: '↓ A→Z', desc: '↑ Z→A' })[this.serverSort()]);
   mcp = computed(() => {
     const s = this.status();
     return s ? Object.keys(s.mcp).map(d => ({ name: d, count: s.mcp[d], tools: s.tools[d] })) : [];
@@ -72,6 +79,7 @@ export class App {
   });
 
   sid = signal(uuid());
+  private show(id: string, st: ChatState) { this.states.set(id, st); this.sid.set(id); this.cur.set(st); this.stick = true; }
   private stick = true;                // the view follows new content while it is at the bottom
   atBottom = signal(true);
   active = signal(0);                   // index in marks() of the message at the top of the view
@@ -118,11 +126,14 @@ export class App {
 
   private start() {
     this.api.unauthorized.set(false);
-    this.loadChats();
+    this.loadChats().then(() => {   // after a reload, go back to the request that is still running
+      const running = this.chats().find(c => c.running);
+      if (running && !this.items().length) this.openChat(running.id);
+    });
     this.refresh().catch(e => this.push({ kind: 'err', text: 'Status error: ' + e.message }));
   }
 
-  private resetState() { this.items.set([]); this.chats.set([]); this.status.set(null); this.sid.set(uuid()); this.view.set('chat'); }
+  private resetState() { this.states.clear(); this.show(uuid(), new ChatState()); this.chats.set([]); this.status.set(null); this.view.set('chat'); }
 
   onSignedIn(u: User) { this.resetState(); this.user.set(u); this.start(); }
 
@@ -175,40 +186,56 @@ export class App {
   }
 
   private async refresh() { this.status.set(await this.api.status()); }
-  private push(i: Item) { this.items.update(a => [...a, i]); }
-  private patch(id: string, p: Partial<Item>) {
-    this.items.update(a => a.map(i => (i.kind === 'step' && i.id === id ? { ...i, ...p } : i)));
-  }
-
-  cycleSort() { this.serverSort.update(d => (d === 'none' ? 'asc' : d === 'asc' ? 'desc' : 'none')); }
+  private push(i: Item) { this.cur().push(i); }
 
   onConfigChanged() { this.refresh().catch(() => undefined); }
 
   async loadChats() { this.chats.set(await this.api.chats().catch(() => [])); }
+  isRunning(c: ChatInfo) { return !!(c.running || this.states.get(c.id)?.busy()); }
 
   async openChat(id: string) {
-    this.stick = true;
-    if (this.busy() || id === this.sid()) return;
+    if (id === this.sid()) return;
+    const existing = this.states.get(id);
+    if (existing?.busy()) { this.show(id, existing); return; }   // still running in this tab: just show it
     try {
       const c = await this.api.getChat(id);
-      this.items.set([]);
-      this.sid.set(id);
-      for (const [ev, data] of c.events) this.handle({ ev, data } as ChatEvent);
-      this.pending.set('');  // replaying 'route' must not leave the "processing" state behind
+      const st = new ChatState();
+      this.show(id, st);
+      if (c.running) {                                             // running on the server (page reload, other tab)
+        st.busy.set(true);
+        st.pending.set('⏳ processing…');
+        this.follow(id, st, () => this.api.attach(id, e => this.handle(e, st)));
+      } else {
+        for (const [ev, data] of c.events) this.handle({ ev, data } as ChatEvent, st);
+        st.pending.set('');  // replaying 'route' must not leave the "processing" state behind
+      }
     } catch (e) { this.push({ kind: 'err', text: (e as Error).message }); }
+  }
+
+  /** Run a request stream to its end, keeping `st` up to date even when it is not the chat on screen. */
+  private async follow(id: string, st: ChatState, stream: () => Promise<void>) {
+    try { await stream(); }
+    catch (e) { st.push({ kind: 'err', text: String((e as Error).message ?? e) }); }
+    st.pending.set('');
+    st.live.set('');
+    st.busy.set(false);
+    st.stopping.set(false);
+    this.loadChats();
+    if (this.cur() === st) queueMicrotask(() => this.input()?.nativeElement.focus());
   }
 
   async removeChat(id: string, ev: Event) {
     ev.stopPropagation();
-    if (this.busy() && id === this.sid()) return;
+    if (this.states.get(id)?.busy()) return;
     await this.api.deleteChat(id).catch(() => undefined);
+    this.states.delete(id);
     if (id === this.sid()) this.newChat();
     await this.loadChats();
   }
 
   async stop() {
-    this.stopping.set(true);
-    this.pending.set('⏹ stopping…');
+    this.cur().stopping.set(true);
+    this.cur().pending.set('⏹ stopping…');
     await this.api.stop(this.sid()).catch(() => undefined);
   }
 
@@ -229,10 +256,7 @@ export class App {
   }
 
   newChat() {
-    this.stick = true;
-    if (this.busy()) return;
-    this.sid.set(uuid());
-    this.items.set([]);
+    this.show(uuid(), new ChatState());   // a request still running in another chat carries on in the background
   }
 
   onKey(ev: KeyboardEvent) {
@@ -249,58 +273,50 @@ export class App {
   async submit() {
     this.stick = true;
     const text = this.draft().trim();
-    if (!text || this.busy()) return;
+    const st = this.cur(), id = this.sid();
+    if (!text || st.busy()) return;
     const ta = this.input()?.nativeElement;
     if (ta) { ta.value = ''; ta.style.height = 'auto'; }
     this.draft.set('');
-    this.busy.set(true);
-    this.stopping.set(false);
-    this.pending.set('⏳ processing…');
-    this.t0 = performance.now();
-    try {
-      await this.api.chat(text, this.sid(), e => this.handle(e));
-    } catch (e) { this.push({ kind: 'err', text: String((e as Error).message ?? e) }); }
-    this.pending.set('');
-    this.live.set('');
-    this.busy.set(false);
-    this.stopping.set(false);
-    this.loadChats();
-    queueMicrotask(() => this.input()?.nativeElement.focus());
+    st.busy.set(true);
+    st.stopping.set(false);
+    st.pending.set('⏳ processing…');
+    st.t0 = performance.now();
+    await this.follow(id, st, () => this.api.chat(text, id, e => {
+      this.handle(e, st);
+      if (e.ev === 'user') this.loadChats();   // the new chat shows up in the history, marked as running
+    }));
   }
 
-  private handle(e: ChatEvent) {
+  private handle(e: ChatEvent, st: ChatState) {
     switch (e.ev) {
-      case 'user': this.push({ kind: 'user', text: e.data.text }); break;
-      case 'token':
-        if (!this.live()) console.debug(`[infrachat] first token at +${((performance.now() - this.t0) / 1000).toFixed(1)}s`);
-        this.live.update(t => t + e.data.text);
+      case 'snapshot':   // joining a running request: what already happened, then the live events
+        st.items.set([]);
+        st.live.set('');
+        for (const [ev, data] of e.data.events) this.handle({ ev, data } as ChatEvent, st);
+        st.live.set(e.data.live);
+        st.pending.set(e.data.live ? '' : '⏳ processing…');
         break;
-      case 'stopped': this.live.set(''); this.push({ kind: 'meta', text: `⏹ stopped after ${e.data.sec}s` }); break;
+      case 'user': st.push({ kind: 'user', text: e.data.text }); break;
+      case 'token':
+        if (!st.live()) console.debug(`[infrachat] first token at +${((performance.now() - st.t0) / 1000).toFixed(1)}s`);
+        st.live.update(t => t + e.data.text);
+        break;
+      case 'stopped': st.live.set(''); st.push({ kind: 'meta', text: `⏹ stopped after ${e.data.sec}s` }); break;
       case 'llm': break;
-      case 'route': this.pending.set('🧭 MCP: ' + e.data.domains.join(', ') + ' — processing…'); break;
+      case 'route': st.pending.set('🧭 MCP: ' + e.data.domains.join(', ') + ' — processing…'); break;
       case 'tool_call':
-        this.live.set('');  // text streamed before a tool call is not part of the final answer
-        this.push({ kind: 'step', id: e.data.id, name: e.data.name, args: JSON.stringify(e.data.args, null, 2) });
+        st.live.set('');  // text streamed before a tool call is not part of the final answer
+        st.push({ kind: 'step', id: e.data.id, name: e.data.name, args: JSON.stringify(e.data.args, null, 2) });
         break;
       case 'tool_result':
-        this.patch(e.data.id, { done: true, failed: e.data.error, sec: e.data.sec, result: e.data.result });
+        st.patch(e.data.id, { done: true, failed: e.data.error, sec: e.data.sec, result: e.data.result });
         break;
       case 'answer':
-        console.debug(`[infrachat] answer at +${((performance.now() - this.t0) / 1000).toFixed(1)}s`);
-        this.live.set(''); this.push({ kind: 'bot', html: md(e.data.text || '(empty response)') }); break;
-      case 'done': this.push({ kind: 'meta', text: `⏱ ${e.data.sec}s · tokens: ${e.data.in} in, ${e.data.out} out` }); break;
-      case 'error': this.live.set(''); this.push({ kind: 'err', text: e.data.message }); break;
+        console.debug(`[infrachat] answer at +${((performance.now() - st.t0) / 1000).toFixed(1)}s`);
+        st.live.set(''); st.push({ kind: 'bot', html: md(e.data.text || '(empty response)') }); break;
+      case 'done': st.push({ kind: 'meta', text: `⏱ ${e.data.sec}s · tokens: ${e.data.in} in, ${e.data.out} out` }); break;
+      case 'error': st.live.set(''); st.push({ kind: 'err', text: e.data.message }); break;
     }
   }
 }
-
-function parseServer(line: string): { label: string; info: string[] } {
-  const kv: Record<string, string> = {};
-  line.replace(/(\w+)=(?:"([^"]*)"|(\S*))/g, (_m, k: string, q: string | undefined, v: string) => { kv[k] = q ?? v; return ''; });
-  if (kv['tags']) kv['tags'] = kv['tags'].split(/[,;]/).map(x => x.trim()).filter(Boolean).join(', ');
-  return {
-    label: kv['label'] || kv['host'] || 'server ' + kv['server_id'],
-    info: ['server_id', 'host', 'port', 'user','vmid','tags'].filter(k => kv[k]).map(k => `${k}: ${kv[k]}`),
-  };
-}
-

@@ -49,6 +49,10 @@ Slow model calls and tool calls run in helper threads, so **Stop** can abandon t
 | `stopped` | `{sec}` | yes |
 | `error` | `{message}` | yes |
 
+## Requests outlive the browser
+
+Each chat request is a `Turn` on the server: a worker thread publishes its events to every reader. The browser that sent it is just one reader. If it navigates away, reloads or closes, the request carries on and is saved when it ends; a browser that comes back re-attaches with `GET /chats/{id}/attach`, which first sends everything that happened so far (including the text streamed up to that moment) and then the live events.
+
 ## HTTP API
 
 All routes are under `/api`. Write requests need a matching `Origin` (see [Reverse proxy](reverse-proxy.md)). With authentication on, every route except `/auth/config`, `/auth/login` and `/auth/register` needs the session cookie and answers `401` without it.
@@ -64,7 +68,8 @@ All routes are under `/api`. Write requests need a matching `Origin` (see [Rever
 | `GET`/`POST /users`, `PUT`/`DELETE /users/{name}`, `POST /users/{name}/password` | User management |
 | `GET /audit`, `GET /audit/facets`, `GET /audit/export` | Audit trail (filters: `q user category action status chat ip since until`) |
 | `PUT /config/auth`, `POST /config/auth/test` | Directory settings |
-| `GET /chats`, `GET /chats/{id}`, `DELETE /chats/{id}` | Chat history |
+| `GET /chats`, `GET /chats/{id}`, `DELETE /chats/{id}` | Chat history (running chats are flagged `running`) |
+| `GET /chats/{id}/attach` | Re-join a running request: a `snapshot` event with what already happened, then the live events |
 | `GET /config` | Full configuration (secrets masked) |
 | `PUT /config/ollama`, `PUT /config/proxmox`, `PUT /config/linux`, `PUT /config/settings` | Update a section |
 | `POST /config/providers`, `PUT`/`DELETE /config/providers/{name}` | Manage LLM providers |

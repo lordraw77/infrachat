@@ -11,6 +11,8 @@ _TMP = Path(tempfile.mkdtemp(prefix="infrachat-tests-"))
 os.environ["INFRACHAT_DATA"] = str(_TMP / "data")
 os.environ["INFRACHAT_ENV_FILE"] = str(_TMP / "test.env")
 for var in ("INFRACHAT_MAX_TOOL_ROUNDS", "INFRACHAT_ALLOWED_ORIGINS", "INFRACHAT_STREAMING",
+            "INFRACHAT_AUTH", "INFRACHAT_ALLOW_REGISTRATION", "INFRACHAT_SESSION_HOURS", "INFRACHAT_LDAP_URL", "INFRACHAT_LDAP_BIND_PASSWORD",
+            "INFRACHAT_LDAP_BASE_DN", "INFRACHAT_LDAP_USERS_DN", "INFRACHAT_LDAP_BIND_DN", "INFRACHAT_LDAP_FLAVOR", "INFRACHAT_LLDAP_URL",
             "INFRACHAT_ROUTER_HEURISTIC", "INFRACHAT_CACHE", "INFRACHAT_CACHE_TTL", "INFRACHAT_REDIS_URL"):
     os.environ.pop(var, None)
 sys.path.insert(0, str(ROOT))
@@ -36,13 +38,18 @@ def reset_state(sv):
 
     config_store.ENV_PATH.write_text("FOO=1\n", encoding="utf-8")
     for var in ("INFRACHAT_MAX_TOOL_ROUNDS", "INFRACHAT_ALLOWED_ORIGINS", "INFRACHAT_STREAMING",
-            "INFRACHAT_ROUTER_HEURISTIC", "INFRACHAT_CACHE", "INFRACHAT_CACHE_TTL", "INFRACHAT_REDIS_URL"):
+                "INFRACHAT_ROUTER_HEURISTIC", "INFRACHAT_CACHE", "INFRACHAT_CACHE_TTL", "INFRACHAT_REDIS_URL",
+                "INFRACHAT_AUTH", "INFRACHAT_ALLOW_REGISTRATION", "INFRACHAT_SESSION_HOURS", "INFRACHAT_LDAP_URL",
+                "INFRACHAT_LDAP_BIND_PASSWORD", "INFRACHAT_LDAP_BASE_DN", "INFRACHAT_LDAP_USERS_DN",
+                "INFRACHAT_LDAP_BIND_DN", "INFRACHAT_LDAP_FLAVOR", "INFRACHAT_LLDAP_URL"):
         os.environ.pop(var, None)
+    sv.S.turns.clear()
     sv.cache.CACHE.clear()
     sv.S.sessions.clear()
     sv.S.events.clear()
     sv.S.cancel.clear()
     sv.S.available = []
+    sv.S.turns.clear()
     yield
     sv.S.cancel.clear()
 

@@ -13,6 +13,7 @@ The page has five tabs.
 | Setting | Meaning |
 | --- | --- |
 | **Max tool-call rounds per request** | A *round* is one model response that calls tools. When the limit is reached the request stops with an error. It protects you from models that loop. Default `20`, allowed `1`-`200`. Variable: `INFRACHAT_MAX_TOOL_ROUNDS`. |
+| **Provider timeout** | How long to wait for the model provider before giving up, in seconds. For a streamed answer it is the longest silence between two pieces of text; for a plain request, the wait for the whole reply. Slow local models (CPU only, "thinking" models) may need more. Default `600` (10 minutes), allowed `10`-`86400`. Variable: `INFRACHAT_LLM_TIMEOUT`. Applies from the next request. |
 | **Stream the model output** | Show the answer token by token. If a provider or model rejects streaming (some do, especially together with tools) InfraChat falls back to a normal request on its own. Turn it off to always use normal requests. Variable: `INFRACHAT_STREAMING` (`1`/`0`). |
 | **Route requests with keywords first** | Deciding whether a request needs the Proxmox or the Linux tools is done with a keyword heuristic first: instant, no model call. Only when no keyword matches does the model classify the request. Turn it off to **always** ask the model (one extra call per message, but it understands phrasing the keywords miss). Variable: `INFRACHAT_ROUTER_HEURISTIC` (`1`/`0`). |
 | **Cache routing decisions and the model list** | Model routing answers are remembered and reused for the same request, and the model list is kept for 60 s. Shows the backend in use, entries, hits and misses, and a **Clear cache** button. Variable: `INFRACHAT_CACHE` (`1`/`0`). |
@@ -47,6 +48,8 @@ If an MCP process crashes, InfraChat notices immediately and restarts it the nex
 Host, port (default `8006`), user, password or **token ID + token secret**, SSL verification and the MCP image. **Save and restart MCP** applies the change immediately.
 
 ## SSH servers
+
+The list of Linux servers (host, port, user, VMID, tags) moved here from the sidebar; use `sort` to order it by name.
 
 ![SSH servers](assets/screenshots/config-ssh.png)
 
@@ -110,6 +113,7 @@ Defaults are in parentheses.
 | `INFRACHAT_ALLOW_REGISTRATION`, `INFRACHAT_SESSION_HOURS` | Self-registration (`1`/`0`) and session length (`12`) |
 | `INFRACHAT_TRUST_PROXY`, `INFRACHAT_COOKIE_SECURE` | Use `X-Forwarded-For/Proto` from a reverse proxy; always mark the cookie `Secure` |
 | `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED` | Secrets of the bundled lldap server |
+| `INFRACHAT_LLM_TIMEOUT` | Provider timeout in seconds (`600`) |
 | `INFRACHAT_STREAMING` | `1` to stream tokens, `0` to disable (`1`) |
 | `INFRACHAT_ROUTER_HEURISTIC` | `1` keyword routing first, `0` always ask the model (`1`) |
 | `INFRACHAT_CACHE` | `1` to enable the cache, `0` to disable (`1`) |

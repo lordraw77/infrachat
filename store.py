@@ -106,8 +106,10 @@ class Store:
         if s["expires"] < now:
             self.execute("DELETE FROM sessions WHERE token_hash=?", (h,))
             return None
+        s["slid"] = False
         if now - s["last_seen"] > 30:  # sliding window, written at most twice a minute
             self.execute("UPDATE sessions SET last_seen=?, expires=? WHERE token_hash=?", (now, now + ttl, h))
+            s["slid"] = True
         return s
 
     def delete_session(self, token: str) -> None:

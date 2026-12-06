@@ -173,3 +173,4 @@ a.btn:hover{border-color:var(--acc);color:var(--acc)}
 app-login{display:flex;flex:1;min-width:0}
 .auditbar select{width:auto;max-width:200px}
 .auditbar .grow{min-width:220px}
+.runmark{color:var(--acc);font-size:10px;animation:blink 1s steps(2,start) infinite;flex:none}

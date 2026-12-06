@@ -2,6 +2,23 @@
 
 All notable changes to InfraChat are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-06
+
+### Added
+- **Provider timeout** setting (*Configuration > General*, `INFRACHAT_LLM_TIMEOUT`, default 600 seconds), applied to every call to the model including the router. For streamed answers it is the longest silence between two chunks.
+
+### Changed
+- The session cookie now slides together with the session, so it no longer expires 12 hours after sign-in while you are still using InfraChat. The session length (default 12 hours of inactivity) remains configurable in *Configuration > Authentication* (`INFRACHAT_SESSION_HOURS`).
+- Provider calls are retried once instead of twice, so a timeout cannot silently triple the wait.
+
+## [1.5.0] - 2026-12-06
+
+### Added
+- **A chat keeps running when you leave it.** Open another page, switch to another chat or reload the browser: the request carries on and you resume it, with the answer so far, when you return (`GET /api/chats/{id}/attach`). Chats with a request in progress are marked in the history, and you can start another chat meanwhile.
+
+### Changed
+- The **SSH servers** list moved from the sidebar to *Configuration > SSH servers* (with the sort button).
+
 ## [1.4.0] - 2026-12-06
 
 ### Added

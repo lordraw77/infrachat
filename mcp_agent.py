@@ -60,6 +60,22 @@ def max_tool_rounds() -> int:
     return n if n > 0 else DEFAULT_MAX_TOOL_ROUNDS
 
 
+DEFAULT_LLM_TIMEOUT = 600.0
+MAX_LLM_TIMEOUT = 86400
+
+
+def llm_timeout() -> float:
+    """Seconds to wait for the model provider (INFRACHAT_LLM_TIMEOUT, default 600).
+
+    For a streamed answer it is the longest silence tolerated between two chunks, for a plain request
+    the wait for the whole reply. Read on every call, so the settings page applies it at once."""
+    try:
+        n = float(os.getenv("INFRACHAT_LLM_TIMEOUT", ""))
+    except ValueError:
+        return DEFAULT_LLM_TIMEOUT
+    return min(n, MAX_LLM_TIMEOUT) if n >= 1 else DEFAULT_LLM_TIMEOUT
+
+
 def tool_rounds_message(limit: int) -> str:
     return (f"Stopped after {limit} tool-call rounds without a final answer "
             "(limit set in Configuration → Settings, INFRACHAT_MAX_TOOL_ROUNDS).")
@@ -119,11 +135,12 @@ def build_client(provider: str) -> tuple[OpenAI, str]:
     if provider == "ollama":  # local host: ignore HTTP(S)_PROXY/NO_PROXY (urllib/httpx handle CIDRs differently)
         try:
             import httpx
-            client = OpenAI(base_url=base_url, api_key=api_key, http_client=httpx.Client(trust_env=False, timeout=600))
+            client = OpenAI(base_url=base_url, api_key=api_key, max_retries=1,
+                            http_client=httpx.Client(trust_env=False, timeout=llm_timeout()))
         except ImportError:  # httpx missing: default client (will use the environment's NO_PROXY)
-            client = OpenAI(base_url=base_url, api_key=api_key)
+            client = OpenAI(base_url=base_url, api_key=api_key, max_retries=1)
     else:
-        client = OpenAI(base_url=base_url, api_key=api_key)
+        client = OpenAI(base_url=base_url, api_key=api_key, max_retries=1)
     return wrap_if_nvidia(provider, client, api_key), model
 
 
@@ -520,6 +537,7 @@ def route_request(llm: OpenAI, model: str, text: str, available: list[str],
                 {"role": "user", "content": prompt},
             ],
             temperature=0,
+            timeout=llm_timeout(),
         )
         raw = resp.choices[0].message.content or ""
         m = re.search(r"\{.*\}", raw, re.S)
@@ -661,6 +679,7 @@ def run_turn(llm: OpenAI, model: str, registry: ToolRegistry, domains: list[str]
             messages=[system] + history,
             tools=tools or None,
             tool_choice="auto" if tools else None,
+            timeout=llm_timeout(),
         )
         elapsed = time.perf_counter() - t0
         if not resp.choices:

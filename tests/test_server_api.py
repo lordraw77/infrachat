@@ -111,3 +111,29 @@ def test_stop_interrupts_a_slow_llm_call(turn, sv):
 def test_stop_interrupts_a_slow_tool_call(turn):
     events, took = turn(lambda **k: tool_call_response(), tool=lambda n, a: time.sleep(8) or "ok", cancel_after=0.5)
     assert took < 3 and events[-2:] == ["tool_result", "stopped"]
+
+
+def test_provider_timeout_setting(client, agent, sv):
+    assert agent.llm_timeout() == 600
+    assert client.get("/api/config").json()["settings"]["llm_timeout"] == 600
+    r = client.put("/api/config/settings", json={"llm_timeout": "900"})
+    assert r.json()["settings"]["llm_timeout"] == 900 and agent.llm_timeout() == 900
+    assert client.put("/api/config/settings", json={"llm_timeout": "5"}).status_code == 400
+    assert client.put("/api/config/settings", json={"llm_timeout": "abc"}).status_code == 400
+    assert client.put("/api/config/settings", json={"llm_timeout": ""}).json()["settings"]["llm_timeout"] == 600
+
+
+def test_timeout_reaches_the_model_calls(sv, agent, monkeypatch):
+    monkeypatch.setenv("INFRACHAT_STREAMING", "0")
+    monkeypatch.setenv("INFRACHAT_LLM_TIMEOUT", "123")
+    seen = []
+
+    def create(**kw):
+        seen.append(kw.get("timeout"))
+        msg = types.SimpleNamespace(content="hi", tool_calls=None)
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)], usage=None)
+
+    monkeypatch.setattr(agent, "route_request", lambda *a, **k: ["proxmox"])
+    sv.S.llm, sv.S.model, sv.S.available = fake_llm(create), "m", ["proxmox"]
+    sv.run_turn_events("t", "hello", lambda e, d: None)
+    assert seen == [123.0]

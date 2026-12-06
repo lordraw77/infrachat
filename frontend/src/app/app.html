@@ -57,25 +57,9 @@
         </details>
       }
     </section>
-
-    <details class="srvsec" open>
-      <summary><span class="h2">SSH servers ({{ servers().length }})</span>
-        <button type="button" class="mini" (click)="$event.preventDefault(); cycleSort()" title="Sort by name">{{ sortLabel() }}</button>
-      </summary>
-      <div class="mono srvlist">
-        @for (x of servers(); track x.label) {
-          <details class="srv">
-            <summary>{{ x.label }}</summary>
-            <div class="info">
-              @for (l of x.info; track l) { {{ l }}<br> }
-            </div>
-          </details>
-        } @empty { — }
-      </div>
-    </details>
   }
 
-  <button (click)="newChat(); view.set('chat')" [disabled]="busy()">New conversation</button>
+  <button (click)="newChat(); view.set('chat')">New conversation</button>
   <button class="navbtn" (click)="view.set(view() === 'config' ? 'chat' : 'config')">{{ view() === 'config' ? '← Chat' : '⚙ Configuration' }}</button>
   <button class="navbtn" (click)="view.set(view() === 'audit' ? 'chat' : 'audit')">{{ view() === 'audit' ? '← Chat' : '🕘 Audit trail' }}</button>
   @if (authCfg()?.auth) {
@@ -87,6 +71,7 @@
     <div class="chats">
       @for (c of chats(); track c.id) {
         <div class="chat" [class.active]="c.id === sid()" (click)="view.set('chat'); openChat(c.id)" [title]="c.title">
+          @if (isRunning(c)) { <span class="runmark" title="Running" aria-label="Running">●</span> }
           <span class="t">{{ c.title }}</span>
           <button type="button" class="mini" title="Delete" (click)="removeChat(c.id, $event)">✕</button>
         </div>

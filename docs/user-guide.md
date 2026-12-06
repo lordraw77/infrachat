@@ -12,7 +12,6 @@ The **left sidebar** shows the current setup and your chats:
 | **Badge** | `local only` when the model runs on a local or private-network host, `cloud (provider)` otherwise. |
 | **Provider** and **Model** | Switch the LLM provider and model. Changing the provider starts a new chat. |
 | **Active MCPs** | The tool servers that are running and how many tools each exposes. Expand one to see the tool names. |
-| **SSH servers** | The Linux hosts the agent can reach. Expand one for host, port, user, VMID and tags. Use `sort` to order them by name. |
 | **Account** | Your name; click it for your profile and password, the power button signs you out. See [Authentication and users](authentication.md). |
 | **New conversation** / **Configuration** / **Audit trail** / **Users** | Start a fresh chat, open the [configuration pages](configuration.md), the [audit trail](audit.md) or the [user list](authentication.md#using-it). |
 | **Chat history** | Your chats are saved, and are private to you. Click to reopen one, `x` to delete it. |
@@ -41,6 +40,10 @@ InfraChat first decides whether the request needs Proxmox, Linux or both, and gi
 ![Tool calls with their results](assets/screenshots/chat-tools.png)
 
 Below each answer you see the total time and the tokens used.
+
+## Leaving the chat while it works
+
+A request keeps running on the server when you open another page (Configuration, Users, Audit trail, Profile), switch to another chat, start a new one or even reload the browser. Come back to the chat and it picks up where it is: the tool calls so far and the answer being written. Chats with a request in progress are marked with a blinking dot in the history. You can start a request in another chat meanwhile (model and provider cannot be changed while any request is running).
 
 ## Stopping a request
 

@@ -131,6 +131,45 @@ class Gate:
             self.exclusive = False
 
 
+class Turn:
+    """A chat request in progress. The worker thread publishes its events here; the browser that sent
+    it and any browser that re-attaches later (after a page change or reload) read them from a queue."""
+
+    def __init__(self, user: str, cancel: threading.Event) -> None:
+        self.user, self.cancel = user, cancel
+        self.mu = threading.Lock()
+        self.subs: list[queue.Queue] = []
+        self.live = ""            # answer text streamed so far (not yet a saved event)
+        self.started = time.time()
+
+    def publish(self, ev: str, data: dict) -> None:
+        """Call with `mu` held."""
+        if ev == "token":
+            self.live += data["text"]
+        elif ev in ("answer", "tool_call", "stopped", "error"):
+            self.live = ""
+        for q in self.subs:
+            q.put((ev, data))
+
+    def finish(self) -> None:
+        with self.mu:
+            for q in self.subs:
+                q.put(None)
+
+    def subscribe(self, snapshot=None):
+        """Register a reader; `snapshot()` runs under the lock so that nothing is missed or repeated."""
+        q: queue.Queue = queue.Queue()
+        with self.mu:
+            snap = snapshot() if snapshot else None
+            self.subs.append(q)
+        return q, snap
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self.mu:
+            if q in self.subs:
+                self.subs.remove(q)
+
+
 class State:
     def __init__(self) -> None:
         self.llm: Any = None
@@ -140,7 +179,7 @@ class State:
         self.sessions: dict[str, list[dict]] = {}
         self.turn_lock = Gate()             # many chat turns at once, or one configuration change alone
         self.cancel = threading.Event()     # legacy global stop (single-user / tests)
-        self.turns: dict[str, tuple[str, threading.Event]] = {}   # chat id -> (user, its own stop event)
+        self.turns: dict[str, Turn] = {}    # chat id -> request in progress
         self.owners: dict[str, str] = {}    # chat id -> user
         self.mcp_errors: dict[str, str] = {}
         self.events: dict[str, list] = {}   # session -> UI events (to rebuild the history)
@@ -254,7 +293,7 @@ def list_models() -> list[str]:
         models = ollama_models()
     else:
         try:
-            models = sorted(m.id for m in S.llm.models.list())
+            models = sorted(m.id for m in S.llm.models.list(timeout=30))
         except Exception:  # noqa: BLE001
             models = []
     if models:  # never cache a failure
@@ -545,7 +584,7 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
             return
         t0 = time.perf_counter()
         messages = [system] + history  # snapshot: `history` may be trimmed if the user stops
-        kwargs: dict[str, Any] = {"model": model, "messages": messages}
+        kwargs: dict[str, Any] = {"model": model, "messages": messages, "timeout": agent.llm_timeout()}
         if tools:
             kwargs.update(tools=tools, tool_choice="auto")
         try:
@@ -642,17 +681,21 @@ async def guard(request: Request, call_next):
     # Authentication: every /api route except the public ones needs a valid session when it is enabled.
     ip, ua = client_ip(request), request.headers.get("user-agent", "")
     token = request.cookies.get(COOKIE, "")
-    user, sid = LOCAL_USER, ""
+    user, sid, slid = LOCAL_USER, "", False
     if auth_enabled():
         user = ""
         if token and request.url.path.startswith("/api/"):
             sess = await asyncio.to_thread(store.STORE.get_session, token, session_ttl())
             if sess:
-                user, sid = sess["username"], store.hash_token(token)[:12]
+                user, sid, slid = sess["username"], store.hash_token(token)[:12], sess["slid"]
         if request.url.path.startswith("/api/") and request.url.path not in PUBLIC_PATHS and not user:
             return JSONResponse({"error": "authentication required"}, status_code=401)
     CTX.set({"user": user, "ip": ip, "ua": ua, "sid": sid, "token": token})
     resp = await call_next(request)
+    if slid and COOKIE not in resp.headers.get("set-cookie", ""):
+        # the session slides with use, so the browser's copy of the cookie has to slide too
+        resp.set_cookie(COOKIE, token, max_age=int(session_ttl()), httponly=True, samesite="lax",
+                        secure=_secure_cookie(request), path="/")
     resp.headers["Content-Security-Policy"] = CSP
     resp.headers["Cache-Control"] = "no-store"
     resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -1080,9 +1123,14 @@ async def list_chats() -> list[dict]:
             try:
                 d = json.loads(f.read_text(encoding="utf-8"))
                 if _owned(d, user):
-                    out.append({"id": d["id"], "title": d["title"], "updated": d["updated"]})
+                    out.append({"id": d["id"], "title": d["title"], "updated": d["updated"], "running": d["id"] in S.turns})
             except (OSError, ValueError, KeyError):
                 continue
+        listed = {c["id"] for c in out}
+        for sid, t in list(S.turns.items()):   # a first request is not on disk until it ends
+            if sid not in listed and (not auth_enabled() or t.user == user):
+                first = next((d["text"] for ev, d in list(S.events.get(sid, [])) if ev == "user"), "New chat")
+                out.append({"id": sid, "title": first.strip().replace("\n", " ")[:80], "updated": t.started, "running": True})
         return sorted(out, key=lambda c: c["updated"], reverse=True)
     return await asyncio.to_thread(scan)
 
@@ -1091,11 +1139,19 @@ async def list_chats() -> list[dict]:
 async def get_chat(sid: str):
     if not _SID_RE.match(sid):
         return JSONResponse({"error": "invalid chat id"}, status_code=400)
+    turn = S.turns.get(sid)
+    if turn is not None:  # still running: what happened so far is in memory, not on disk yet
+        if auth_enabled() and turn.user != current_user():
+            return JSONResponse({"error": "chat not found"}, status_code=404)
+        events = [list(e) for e in S.events.get(sid, [])]
+        title = next((d["text"] for ev, d in events if ev == "user"), "New chat")
+        audit("chat", "open", chat=sid, target=title[:80], detail={"running": True})
+        return {"id": sid, "title": title[:80], "events": events, "running": True, "live": turn.live}
     d = await asyncio.to_thread(load_chat, sid)
     if d is None or not _owned(d, current_user()):
         return JSONResponse({"error": "chat not found"}, status_code=404)
     audit("chat", "open", chat=sid, target=d["title"])
-    return {"id": sid, "title": d["title"], "events": d["events"]}
+    return {"id": sid, "title": d["title"], "events": d["events"], "running": False, "live": ""}
 
 
 @app.delete("/api/chats/{sid}")
@@ -1124,9 +1180,9 @@ async def stop(request: Request) -> dict:
     except ValueError:
         sid = None
     user, stopped = current_user(), []
-    for chat_id, (owner, ev) in list(S.turns.items()):
-        if owner == user and (not sid or sid == chat_id):
-            ev.set()
+    for chat_id, turn in list(S.turns.items()):
+        if turn.user == user and (not sid or sid == chat_id):
+            turn.cancel.set()
             stopped.append(chat_id)
     if not auth_enabled() and not S.turns:
         S.cancel.set()
@@ -1189,19 +1245,20 @@ async def chat(request: Request):
     if not S.turn_lock.enter():
         return JSONResponse({"error": "the configuration is being changed, try again in a moment"}, status_code=409)
     cancel = threading.Event()
-    S.turns[session] = (user, cancel)
+    turn = Turn(user, cancel)
+    S.turns[session] = turn
     meta = dict(CTX.get())
-
-    q: "queue.Queue[tuple[str, dict] | None]" = queue.Queue()
     pending: dict[str, dict] = {}
+    q, _ = turn.subscribe()
 
     def worker() -> None:
         def emit(ev: str, data: dict) -> None:
-            if ev not in ("llm", "token"):  # transient events: not part of the saved history
-                S.events.setdefault(session, []).append((ev, data))
+            with turn.mu:
+                if ev not in ("llm", "token"):  # transient events: not part of the saved history
+                    S.events.setdefault(session, []).append((ev, data))
+                turn.publish(ev, data)
             if ev != "token":
                 _audit_turn_event(meta, session, ev, data, pending)
-            q.put((ev, data))
 
         try:
             ensure_loaded(session)
@@ -1216,27 +1273,51 @@ async def chat(request: Request):
                 print(f"[warn] failed to save chat: {exc}", file=sys.stderr)
             S.turns.pop(session, None)
             S.turn_lock.leave()
-            q.put(None)
+            turn.finish()
 
     log(f"chat: request received (user {user or '-'}, chat {session}, streaming={'on' if streaming_enabled() else 'off'})")
     threading.Thread(target=worker, daemon=True).start()
+    return _sse(turn, q)
 
+
+def _sse(turn: Turn, q: "queue.Queue", head: list | None = None) -> StreamingResponse:
+    """Server-sent events from a turn's queue. If the browser goes away the turn simply carries on."""
     async def stream():
         sent_tokens = 0
-        while True:
-            item = await asyncio.to_thread(q.get)
-            if item is None:
-                log(f"chat: stream closed ({sent_tokens} token events sent to the client)")
-                break
-            ev, data = item
-            if ev == "token":
-                sent_tokens += 1
-                if sent_tokens == 1:
-                    log("chat: first token event written to the client")
-            yield f"event: {ev}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+        try:
+            for ev, data in head or []:
+                yield f"event: {ev}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+            while True:
+                item = await asyncio.to_thread(q.get)
+                if item is None:
+                    log(f"chat: stream closed ({sent_tokens} token events sent to the client)")
+                    break
+                ev, data = item
+                if ev == "token":
+                    sent_tokens += 1
+                    if sent_tokens == 1:
+                        log("chat: first token event written to the client")
+                yield f"event: {ev}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+        finally:
+            turn.unsubscribe(q)   # also runs when the client disconnects
 
-    return StreamingResponse(stream(), media_type="text/event-stream",
-                             headers={"X-Accel-Buffering": "no"})
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+
+@app.get("/api/chats/{sid}/attach")
+async def attach_chat(sid: str):
+    """Re-join a request that is still running (after a page change or a reload): first what already
+    happened (`snapshot`), then the live events until it ends."""
+    if not _SID_RE.match(sid):
+        return JSONResponse({"error": "invalid chat id"}, status_code=400)
+    turn = S.turns.get(sid)
+    if turn is None or (auth_enabled() and turn.user != current_user()):
+        return JSONResponse({"error": "no request in progress for this chat"}, status_code=404)
+    q, snap = turn.subscribe(lambda: ([list(e) for e in S.events.get(sid, [])], turn.live))
+    events, live = snap
+    head = [("snapshot", {"events": events, "live": live})]
+    audit("chat", "attach", chat=sid)
+    return _sse(turn, q, head)
 
 
 # ── Configuration ────────────────────────────────────────────────────────────
@@ -1306,6 +1387,7 @@ def config_snapshot() -> dict:
         "linux": {"image": os.getenv("UXMCP_MCP_DOCKER_IMAGE", "lordraw/linux-mcp:latest")},
         "auth": auth_snapshot(),
         "settings": {"max_tool_rounds": agent.max_tool_rounds(),
+                     "llm_timeout": int(agent.llm_timeout()), "default_llm_timeout": int(agent.DEFAULT_LLM_TIMEOUT),
                      "default_max_tool_rounds": agent.DEFAULT_MAX_TOOL_ROUNDS,
                      "allowed_origins": ", ".join(sorted(allowed_origins())),
                      "streaming": streaming_enabled(),
@@ -1499,6 +1581,11 @@ async def put_settings(request: Request):
             if not raw.isdigit() or not 1 <= int(raw) <= MAX_ROUNDS_CAP:
                 raise cfg.ConfigError(f"max tool-call rounds must be an integer between 1 and {MAX_ROUNDS_CAP}")
             upd["INFRACHAT_MAX_TOOL_ROUNDS"] = str(int(raw))
+        if "llm_timeout" in b:
+            raw = str(b["llm_timeout"]).strip()
+            if raw and (not raw.isdigit() or not 10 <= int(raw) <= agent.MAX_LLM_TIMEOUT):
+                raise cfg.ConfigError(f"provider timeout must be a number of seconds between 10 and {agent.MAX_LLM_TIMEOUT}")
+            upd["INFRACHAT_LLM_TIMEOUT"] = str(int(raw)) if raw else None
         if "streaming" in b:
             upd["INFRACHAT_STREAMING"] = "1" if b["streaming"] else "0"
         if "router_heuristic" in b:
