@@ -2,6 +2,18 @@
 
 All notable changes to InfraChat are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-06
+
+### Added
+- **Multi-user with LDAP sign-in.** The compose file now runs a light LDAP server ([lldap](https://github.com/lldap/lldap)); any LDAP server can be used instead. Sign-in page with **self-registration**, a **Users** page (add, edit, reset password, delete, online status) and a **profile** page with **password change**. There are no internal permissions: if you can sign in you can do everything. Chats are private to their owner; chats saved before this release go to the first person who signs in.
+- **Audit trail**: one central, append-only history of every sign-in, message, answer, model call, tool call (arguments and result) and configuration change, with user, address, browser and session. Searchable, filterable, live, exportable to CSV/JSON. Secrets are masked.
+- *Configuration > Authentication* tab. Directory settings are tested before they are saved and rolled back on failure.
+- Login throttling, hashed session tokens, `HttpOnly`/`SameSite` cookie, registration rate limit.
+
+### Changed
+- Several users can chat at the same time (one request per chat); a configuration change still waits for the agent to be idle. **Stop** now stops only your own request.
+- New services in `docker-compose.yml` and three required secrets in `.env`: `INFRACHAT_LDAP_BIND_PASSWORD`, `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED` (see `.env.example`). Without an LDAP URL, or with `INFRACHAT_AUTH=off`, InfraChat behaves as before (no sign-in).
+
 ## [1.3.0] - 2026-12-05
 
 ### Added

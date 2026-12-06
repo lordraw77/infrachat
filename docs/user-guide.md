@@ -8,13 +8,14 @@ The **left sidebar** shows the current setup and your chats:
 
 | Area | What it does |
 | --- | --- |
-| **Logo and version** | The running version (`v1.1.0`) and the theme button (`auto`, `light`, `dark`). |
+| **Logo and version** | The running version (`v1.4.0`) and the theme button (`auto`, `light`, `dark`). |
 | **Badge** | `local only` when the model runs on a local or private-network host, `cloud (provider)` otherwise. |
 | **Provider** and **Model** | Switch the LLM provider and model. Changing the provider starts a new chat. |
 | **Active MCPs** | The tool servers that are running and how many tools each exposes. Expand one to see the tool names. |
 | **SSH servers** | The Linux hosts the agent can reach. Expand one for host, port, user, VMID and tags. Use `sort` to order them by name. |
-| **New conversation** / **Configuration** | Start a fresh chat, or open the [configuration pages](configuration.md). |
-| **Chat history** | Every chat is saved. Click to reopen it, `x` to delete it. |
+| **Account** | Your name; click it for your profile and password, the power button signs you out. See [Authentication and users](authentication.md). |
+| **New conversation** / **Configuration** / **Audit trail** / **Users** | Start a fresh chat, open the [configuration pages](configuration.md), the [audit trail](audit.md) or the [user list](authentication.md#using-it). |
+| **Chat history** | Your chats are saved, and are private to you. Click to reopen one, `x` to delete it. |
 
 ## Asking for things
 
@@ -52,6 +53,10 @@ If the model keeps calling tools without finishing, InfraChat stops it after a l
 The theme button cycles through `auto` (follow the system), `light` and `dark`.
 
 ![Light theme](assets/screenshots/chat-light.png)
+
+## Several people at once
+
+Each person signs in with their own account and has their own chats; several people can chat at the same time (a configuration change waits until nobody has a request running). Provider, model, MCP servers and the rest of the configuration are **shared**: if someone changes the model, it changes for everyone. Everything anyone does is recorded in the [audit trail](audit.md).
 
 ## Good practice
 

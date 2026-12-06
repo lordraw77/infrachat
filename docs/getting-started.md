@@ -9,12 +9,12 @@
 
 ## Install with Docker Compose
 
-1. Create a folder and a `docker-compose.yml`:
+1. Create a folder and a `docker-compose.yml` (or take the one in the [repository](https://github.com/lordraw77/infrachat/blob/main/docker-compose.yml)):
 
    ```yaml
    services:
      infrachat:
-       image: lordraw/infrachat:latest        # or pin a version, e.g. lordraw/infrachat:1.1.0
+       image: lordraw/infrachat:latest        # or pin a version, e.g. lordraw/infrachat:1.4.0
        container_name: infrachat
        restart: unless-stopped
        ports:
@@ -22,20 +22,47 @@
        env_file: .env
        environment:
          INFRACHAT_DATA: /app/data
+         INFRACHAT_REDIS_URL: ${INFRACHAT_REDIS_URL:-redis://redis:6379/0}
+         INFRACHAT_LDAP_URL: ${INFRACHAT_LDAP_URL:-ldap://lldap:3890}
+         INFRACHAT_LDAP_BASE_DN: ${INFRACHAT_LDAP_BASE_DN:-dc=infrachat,dc=local}
+       depends_on: [redis, lldap]
        volumes:
          # InfraChat starts the MCP servers as sibling containers on the host's Docker daemon
          - /var/run/docker.sock:/var/run/docker.sock
-         - infrachat-data:/app/data          # chat history
+         - infrachat-data:/app/data          # chat history, sessions, audit trail
          - ./.env:/app/.env                  # lets the GUI edit the configuration
          - ${HOME}/.ssh:/root/.ssh:ro        # SSH keys for the Linux MCP (optional)
 
+     lldap:                                  # the user directory (light LDAP server)
+       image: lldap/lldap:v0.6.4
+       container_name: infrachat-lldap
+       restart: unless-stopped
+       environment:
+         LLDAP_JWT_SECRET: ${LLDAP_JWT_SECRET:?set it in .env}
+         LLDAP_KEY_SEED: ${LLDAP_KEY_SEED:?set it in .env}
+         LLDAP_LDAP_BASE_DN: ${INFRACHAT_LDAP_BASE_DN:-dc=infrachat,dc=local}
+         LLDAP_LDAP_USER_PASS: ${INFRACHAT_LDAP_BIND_PASSWORD:?set it in .env}
+       volumes:
+         - lldap-data:/data
+
+     redis:                                  # cache for routing decisions and the model list
+       image: redis:7.4-alpine
+       restart: unless-stopped
+       command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+
    volumes:
      infrachat-data:
+     lldap-data:
    ```
 
 2. Create a minimal `.env` (everything can be changed later from the GUI):
 
    ```ini
+   # Sign-in: three secrets, generate each with `openssl rand -hex 24`
+   INFRACHAT_LDAP_BIND_PASSWORD=...
+   LLDAP_JWT_SECRET=...
+   LLDAP_KEY_SEED=...
+
    # LLM: local Ollama...
    PROXMOX_MCP_OLLAMA_HOST=http://192.168.1.50:11434
    # ...or a cloud provider
@@ -62,7 +89,7 @@
    docker compose up -d
    ```
 
-4. Open <http://localhost:8765>.
+4. Open <http://localhost:8765>, choose **Create account** and register: the first account is yours. See [Authentication and users](authentication.md).
 
 The server **keeps running even if no MCP server can start** (wrong credentials, Docker unreachable, image not pulled yet). Open **Configuration** to fix the problem: see [Troubleshooting](troubleshooting.md).
 

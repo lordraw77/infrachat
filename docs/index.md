@@ -36,9 +36,11 @@ Read [Architecture](architecture.md) for the details.
 | Learn the interface | [User guide](user-guide.md) |
 | Tune settings and environment variables | [Configuration](configuration.md) |
 | Put it behind nginx, Caddy or Traefik | [Reverse proxy](reverse-proxy.md) |
+| Set up sign-in, accounts and the user list | [Authentication and users](authentication.md) |
+| See who did what | [Audit trail](audit.md) |
 | Understand the risks before exposing it | [Security](security.md) |
 | Fix a problem | [Troubleshooting](troubleshooting.md) |
 | Hack on it or cut a release | [Development](development.md) |
 | See what changed | [Changelog](changelog.md) |
 
-> **Security first.** InfraChat has **no authentication** and can run commands on your servers. Keep it on a trusted network or behind an authenticating reverse proxy. See [Security](security.md).
+> **Security first.** InfraChat can run commands on your servers. Users sign in with an LDAP account ([Authentication](authentication.md)) and everything they do is recorded in the [audit trail](audit.md). Keep it on a trusted network, and read [Security](security.md).

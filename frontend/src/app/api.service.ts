@@ -1,4 +1,4 @@
-import { Injectable } from '@angular/core';
+import { Injectable, signal } from '@angular/core';
 
 export interface Status {
   provider: string;
@@ -39,6 +39,22 @@ export interface Config {
     cache: { enabled: boolean; backend: 'memory' | 'redis'; entries: number; hits: number; misses: number; ttl: number; error: string; redis_url: string } };
   servers: ServerCfg[];
   mcps: McpCfg[];
+  auth: AuthSettings;
+}
+
+export interface User { username: string; display_name: string; email: string; service: boolean }
+export interface UserRow extends User { created: string; you: boolean; online: boolean; last_seen: number | null }
+export interface AuthConfig { auth: boolean; registration: boolean; version: string }
+export interface AuthSettings {
+  enabled: boolean; url: string; base_dn: string; users_dn: string; bind_dn: string; bind_password_set: boolean;
+  flavor: 'lldap' | 'generic'; lldap_url: string; registration: boolean; session_hours: number;
+}
+export interface AuditItem {
+  id: number; ts: number; user: string; ip: string; ua: string; session: string; chat: string; category: string;
+  action: string; target: string; status: string; detail: unknown; duration_ms: number | null;
+}
+export interface AuditFilters {
+  q?: string; user?: string; category?: string; action?: string; status?: string; chat?: string; since?: string; until?: string;
 }
 
 export interface ChatInfo { id: string; title: string; updated: number }
@@ -46,10 +62,10 @@ export interface ChatInfo { id: string; title: string; updated: number }
 export type ChatEvent =
   | { ev: 'user'; data: { text: string } }
   | { ev: 'stopped'; data: { sec: number } }
-  | { ev: 'route'; data: { domains: string[] } }
+  | { ev: 'route'; data: { domains: string[]; via?: string } }
   | { ev: 'tool_call'; data: { id: string; name: string; args: unknown } }
   | { ev: 'tool_result'; data: { id: string; name: string; sec: number; result: string; error: boolean } }
-  | { ev: 'llm'; data: { sec: number; prompt: number; completion: number } }
+  | { ev: 'llm'; data: { sec: number; prompt: number | null; completion: number | null } }
   | { ev: 'token'; data: { text: string } }
   | { ev: 'answer'; data: { text: string } }
   | { ev: 'done'; data: { sec: number; in: number; out: number } }
@@ -57,12 +73,53 @@ export type ChatEvent =
 
 @Injectable({ providedIn: 'root' })
 export class ApiService {
+  /** Set when the server says the session is gone (expired, logged out elsewhere): the app shows the sign-in page. */
+  unauthorized = signal(false);
+
   async json<T>(path: string, init?: RequestInit): Promise<T> {
     const r = await fetch(path, init);
     const body = await r.json().catch(() => ({ error: `invalid response (HTTP ${r.status})` }));
+    if (r.status === 401 && !path.startsWith('/api/auth/login')) this.unauthorized.set(true);
     if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`);
     return body as T;
   }
+
+  private send<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+    return this.json<T>(path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+
+  // authentication and users
+  authConfig = () => this.json<AuthConfig>('/api/auth/config');
+  me = () => this.json<{ user: User; auth: boolean }>('/api/auth/me');
+  login = (username: string, password: string) => this.send<{ user: User }>('POST', '/api/auth/login', { username, password });
+  register = (b: { username: string; password: string; display_name: string; email: string }) =>
+    this.send<{ user: User }>('POST', '/api/auth/register', b);
+  logout = () => this.send<{ ok: boolean }>('POST', '/api/auth/logout', {});
+  saveProfile = (b: { display_name: string; email: string }) => this.send<{ user: User }>('PUT', '/api/auth/profile', b);
+  changePassword = (current: string, next: string) =>
+    this.send<{ ok: boolean; other_sessions_closed: number }>('POST', '/api/auth/password', { current, new: next });
+  users = () => this.json<{ users: UserRow[]; registration: boolean }>('/api/users');
+  createUser = (b: { username: string; password: string; display_name: string; email: string }) => this.send<unknown>('POST', '/api/users', b);
+  updateUser = (u: string, b: { display_name: string; email: string }) => this.send<unknown>('PUT', '/api/users/' + u, b);
+  resetPassword = (u: string, password: string) => this.send<unknown>('POST', `/api/users/${u}/password`, { password });
+  deleteUser = (u: string) => this.send<unknown>('DELETE', '/api/users/' + u);
+  testAuth = () => this.send<{ ok: boolean; users: number; flavor: string; users_dn: string }>('POST', '/api/config/auth/test', {});
+
+  // audit trail
+  private auditQuery(f: AuditFilters, extra: Record<string, string> = {}): string {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries({ ...f, ...extra })) if (v) p.set(k, String(v));
+    return p.toString();
+  }
+  audit = (f: AuditFilters, before?: number) =>
+    this.json<{ total: number; items: AuditItem[]; next: number | null }>(
+      '/api/audit?' + this.auditQuery(f, { limit: '100', ...(before ? { before: String(before) } : {}) }));
+  auditFacets = () => this.json<{ users: string[]; categories: string[]; actions: string[]; statuses: string[] }>('/api/audit/facets');
+  auditExportUrl = (f: AuditFilters, format: 'csv' | 'json') => '/api/audit/export?' + this.auditQuery(f, { format });
 
   private post<T>(path: string, body: unknown): Promise<T> {
     return this.json<T>(path, {
@@ -84,7 +141,7 @@ export class ApiService {
   status = () => this.json<Status>('/api/status');
   setProvider = (provider: string) => this.post<{ provider: string; model: string }>('/api/provider', { provider });
   setModel = (model: string) => this.post<{ model: string }>('/api/model', { model });
-  stop = () => this.post<{ ok: boolean }>('/api/stop', {});
+  stop = (session: string) => this.post<{ ok: boolean }>('/api/stop', { session });
   chats = () => this.json<ChatInfo[]>('/api/chats');
   getChat = (id: string) => this.json<{ id: string; title: string; events: [string, unknown][] }>('/api/chats/' + id);
   deleteChat = (id: string) => this.json<{ ok: boolean }>('/api/chats/' + id, { method: 'DELETE' });
@@ -96,6 +153,7 @@ export class ApiService {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message, session }),
     });
+    if (r.status === 401) this.unauthorized.set(true);
     if (!r.ok || !r.body) {
       const b = await r.json().catch(() => ({}));
       throw new Error(b.error ?? `HTTP ${r.status}`);

@@ -18,7 +18,9 @@
 - A router that exposes only the tools a request needs
 - Everything configurable from the GUI (providers, Proxmox, SSH servers, limits)
 - Cap on tool-call rounds, automatic restart of crashed MCP servers
-- Light and dark themes, chat history
+- **Multi-user** with LDAP sign-in (bundled light LDAP server), self-registration, user management and profile/password pages
+- A central, append-only **audit trail** of every sign-in, message, model call, tool call and configuration change
+- Light and dark themes, private chat history per user
 
 ## Supported architectures
 
@@ -46,14 +48,35 @@ services:
     env_file: .env
     environment:
       INFRACHAT_DATA: /app/data
+      INFRACHAT_REDIS_URL: ${INFRACHAT_REDIS_URL:-redis://redis:6379/0}
+      INFRACHAT_LDAP_URL: ${INFRACHAT_LDAP_URL:-ldap://lldap:3890}
+      INFRACHAT_LDAP_BASE_DN: ${INFRACHAT_LDAP_BASE_DN:-dc=infrachat,dc=local}
+    depends_on: [redis, lldap]
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock   # MCP servers run on the host's Docker daemon
-      - infrachat-data:/app/data                    # chat history
+      - /var/run/docker.sock:/var/run/docker.sock   # MCP containers run on the host's Docker daemon
+      - infrachat-data:/app/data                    # chats, sessions, audit trail
       - ./.env:/app/.env                            # editable from the GUI
       - ${HOME}/.ssh:/root/.ssh:ro
+  lldap:                                            # user directory (light LDAP server)
+    image: lldap/lldap:v0.6.4
+    restart: unless-stopped
+    environment:
+      LLDAP_JWT_SECRET: ${LLDAP_JWT_SECRET:?set it in .env}
+      LLDAP_KEY_SEED: ${LLDAP_KEY_SEED:?set it in .env}
+      LLDAP_LDAP_BASE_DN: ${INFRACHAT_LDAP_BASE_DN:-dc=infrachat,dc=local}
+      LLDAP_LDAP_USER_PASS: ${INFRACHAT_LDAP_BIND_PASSWORD:?set it in .env}
+    volumes:
+      - lldap-data:/data
+  redis:                                            # cache
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
 volumes:
   infrachat-data:
+  lldap-data:
 ```
+
+Put three secrets in `.env` (`openssl rand -hex 24` for each): `INFRACHAT_LDAP_BIND_PASSWORD`, `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED`. Then open the page and choose **Create account**.
 
 ```bash
 docker compose up -d      # then open http://localhost:8765
@@ -72,10 +95,11 @@ The server starts even without a valid configuration; open **Configuration** in 
 | `INFRACHAT_PROVIDER` | Provider at startup: `ollama` or `nvidia` |
 | `INFRACHAT_MAX_TOOL_ROUNDS` | Tool-call rounds per request (default `20`) |
 | `INFRACHAT_STREAMING` | `1` (default) or `0` to disable token streaming |
+| `INFRACHAT_LDAP_URL`, `INFRACHAT_LDAP_BIND_PASSWORD` | LDAP directory for sign-in (the compose file runs lldap) |
 | `INFRACHAT_ALLOWED_ORIGINS` | Browser origins accepted behind a reverse proxy |
 
 See the [configuration reference](https://lordraw77.github.io/infrachat/configuration.html) for the complete list.
 
 ## ⚠️ Security
 
-InfraChat has **no authentication** and can run commands on your servers. Never expose it to the internet: restrict access at the network level or put it behind an authenticating reverse proxy. Mounting `/var/run/docker.sock` gives the container control over the host's Docker daemon. Use least-privilege Proxmox tokens and SSH users. Read the [security guide](https://lordraw77.github.io/infrachat/security.html).
+InfraChat can run commands on your servers. Users sign in with an LDAP account (bundled lldap); everyone who can sign in can do everything, so close self-registration when done and keep it on a trusted network or behind HTTPS. Everything is recorded in the audit trail. Mounting `/var/run/docker.sock` gives the container control over the host's Docker daemon. Use least-privilege Proxmox tokens and SSH users. Read the [security guide](https://lordraw77.github.io/infrachat/security.html).

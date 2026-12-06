@@ -3,7 +3,8 @@
 ## Repository layout
 
 ```
-server.py, mcp_agent.py, config_store.py   backend
+server.py, mcp_agent.py, config_store.py   backend (API, agent core, .env editing)
+directory.py, store.py, cache.py           LDAP users, SQLite sessions + audit trail, memory/Redis cache
 frontend/                                  Angular app
 tests/                                     pytest suite
 docs/                                      this documentation (single source for the site and the wiki)
@@ -29,7 +30,7 @@ For live frontend development run `npm start` in `frontend/` (it proxies `/api` 
 python3 -m pytest
 ```
 
-The suite needs neither Docker nor an LLM: MCP servers and models are faked. It covers the MCP client (crashed processes), the tool registry (concurrent restarts, automatic restart), the router, `.env` quoting, the origin guard, the settings API, the tool-call limit, **Stop**, and the token-stream assembler.
+The suite needs neither Docker nor an LLM: MCP servers and models are faked. It covers authentication, sessions, private chats, user management and the audit trail (with a fake directory), the MCP client (crashed processes), the tool registry (concurrent restarts, automatic restart), the router, `.env` quoting, the origin guard, the settings API, the tool-call limit, **Stop**, and the token-stream assembler.
 
 ## Screenshots of the documentation
 
@@ -37,7 +38,7 @@ The images in `docs/assets/screenshots/` are generated against a demo server wit
 
 ```bash
 cd frontend && npx ng build && cd ..
-python3 scripts/demo_server.py --port 8799 &
+python3 scripts/demo_server.py --port 8799 &      # sign in as alice / demo-password
 NODE_PATH=$(npm root -g) node scripts/screenshots.mjs     # needs Playwright + Chromium
 kill %1
 ```

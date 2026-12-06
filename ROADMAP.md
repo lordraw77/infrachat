@@ -9,9 +9,8 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 | --- | --- | --- | --- | --- |
 | S1 | Enforced approval for destructive tools | P1 | M | Today "ask for confirmation" is only an instruction in the system prompt, so a model can ignore it. Add a server-side gate: tools such as `vm_delete`, `node_reboot`, `node_shutdown`, `delete_path`, `rollback_snapshot`, `user_control` pause the turn and emit an `approval` event; the GUI shows Approve / Deny and the turn resumes. The tool list should be editable in Configuration. |
 | S2 | Credentials visible in the process list | P1 | S | `start_proxmox` / `start_linux` pass secrets as `docker run -e NAME=value`, so they show up in `ps` and in `docker inspect`. Write them to a temporary `--env-file` with mode `0600` (deleted right after the container starts) or pass names only and set the values in the child's environment. |
-| S3 | No authentication | P1 | M | Anyone who can reach the port can run commands on every configured host. Add optional authentication (shared token or basic auth first, OIDC later) enabled from Configuration, and refuse to bind to a non-loopback address without it unless explicitly overridden. |
+| S8 | Authentication hardening | P2 | M | Add two-factor sign-in (TOTP) and OIDC/SSO, an account lock-out list, roles (read-only users, who may use destructive tools), password-change notification, and audit retention / export to syslog or an external SIEM. |
 | S4 | Docker socket mounted in the GUI container | P2 | L | `/var/run/docker.sock` gives the container control of the host daemon. Both MCP images already support `streamable-http` (`PROXMOX_MCP_TRANSPORT`, `UXMCP_TRANSPORT`, port 8080, path `/mcp`). Run them as separate compose services and add an HTTP MCP client, so the socket is no longer needed. Alternative: front the socket with a restricted proxy that only allows `docker run` of the two MCP images. |
-| S5 | Audit log | P2 | M | Append-only log of every tool call (time, session, tool, arguments, result status, duration) with secrets masked, viewable in the GUI and exportable. |
 | S6 | Container hardening | P2 | S | Run as a non-root user, read-only root filesystem where possible, drop capabilities, add `HEALTHCHECK`. |
 | S7 | Secret masking in results | P3 | M | Mask passwords, tokens and private keys in tool results before they are stored in the chat history and sent back to the model. |
 
@@ -37,6 +36,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.4.0:** multi-user with LDAP sign-in (bundled lldap), self-registration, user management and profile/password pages, per-user chats, concurrent chats, and a detailed append-only audit trail.
 - **1.3.0:** conversation navigation rail and a chat view that no longer jumps while you read.
 - **1.2.0:** keyword routing first with a setting to always ask the model, and a cache (memory or Redis) for routing decisions and the model list.
 - **1.1.1:** fixed a page freeze while streaming an incomplete table row; diagnostic log lines and browser timings.

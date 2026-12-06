@@ -24,7 +24,9 @@ InfraChat is a web UI (Angular + FastAPI) in front of an LLM agent that talks to
 - Pluggable LLM providers: **Ollama** (local / private LAN) or **NVIDIA** cloud API, plus any OpenAI-compatible provider
 - Configuration page with tabs (General, MCP servers, LLM providers, Proxmox, SSH servers): everything is editable from the GUI and written to `.env`
 - Cap on tool-call rounds per request; crashed MCP servers are detected and restarted automatically
-- Chat history, light/dark themes, works behind a reverse proxy
+- **Multi-user**: LDAP sign-in (a light LDAP server, lldap, is part of the compose file; any LDAP server works), self-registration from the portal, a user-management page, profile and password change. No internal permissions: if you can sign in you can do everything
+- A central, append-only **audit trail** (who signed in, what was asked, every model and tool call with arguments and result, every configuration change), searchable and exportable
+- Per-user chat history, light/dark themes, works behind a reverse proxy
 - Multi-architecture Docker image (`linux/amd64`, `linux/arm64`)
 
 ## Architecture
@@ -40,6 +42,9 @@ Browser (Angular)  ──►  server.py (FastAPI)  ──►  mcp_agent.py (rout
 | `server.py` | FastAPI backend: chat streaming (SSE), provider/model selection, config API, serves the built frontend |
 | `mcp_agent.py` | Agent core: MCP process management, domain router, tool registry, tool-calling loop |
 | `config_store.py` | Reads/writes `.env` in place, preserving comments and ordering |
+| `directory.py` | LDAP: sign-in, user list, create/edit/delete users, passwords |
+| `store.py` | SQLite: login sessions and the append-only audit trail |
+| `cache.py` | Memory or Redis cache for routing decisions and the model list |
 | `frontend/` | Angular app (chat and configuration pages) |
 | `docs/` | Documentation: source of the docs site and of the wiki |
 | `tests/` | pytest suite (no Docker or LLM needed) |
@@ -48,7 +53,7 @@ Browser (Angular)  ──►  server.py (FastAPI)  ──►  mcp_agent.py (rout
 ## Quick start (Docker)
 
 ```bash
-docker pull lordraw/infrachat:latest        # or pin a version, e.g. lordraw/infrachat:1.1.0
+docker pull lordraw/infrachat:latest        # or pin a version, e.g. lordraw/infrachat:1.4.0
 ```
 
 Create a `.env` (start from [`.env.example`](.env.example)) and this `docker-compose.yml`:
@@ -64,14 +69,35 @@ services:
     env_file: .env
     environment:
       INFRACHAT_DATA: /app/data
+      INFRACHAT_REDIS_URL: ${INFRACHAT_REDIS_URL:-redis://redis:6379/0}
+      INFRACHAT_LDAP_URL: ${INFRACHAT_LDAP_URL:-ldap://lldap:3890}
+      INFRACHAT_LDAP_BASE_DN: ${INFRACHAT_LDAP_BASE_DN:-dc=infrachat,dc=local}
+    depends_on: [redis, lldap]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock   # MCP containers run on the host's Docker daemon
-      - infrachat-data:/app/data                    # chat history
+      - infrachat-data:/app/data                    # chats, sessions, audit trail
       - ./.env:/app/.env                            # editable from the GUI
       - ${HOME}/.ssh:/root/.ssh:ro
+  lldap:                                            # user directory (light LDAP server)
+    image: lldap/lldap:v0.6.4
+    restart: unless-stopped
+    environment:
+      LLDAP_JWT_SECRET: ${LLDAP_JWT_SECRET:?set it in .env}
+      LLDAP_KEY_SEED: ${LLDAP_KEY_SEED:?set it in .env}
+      LLDAP_LDAP_BASE_DN: ${INFRACHAT_LDAP_BASE_DN:-dc=infrachat,dc=local}
+      LLDAP_LDAP_USER_PASS: ${INFRACHAT_LDAP_BIND_PASSWORD:?set it in .env}
+    volumes:
+      - lldap-data:/data
+  redis:                                            # cache
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
 volumes:
   infrachat-data:
+  lldap-data:
 ```
+
+Put three secrets in `.env` (`openssl rand -hex 24` for each): `INFRACHAT_LDAP_BIND_PASSWORD`, `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED`. Then open the page and choose **Create account**.
 
 ```bash
 docker compose up -d
@@ -103,6 +129,8 @@ All settings live in `.env` (see [.env.example](.env.example)) and can be edited
 | `PROXMOX_MCP_OLLAMA_HOST`, `UXMCP_MCP_OLLAMA_HOST` | Ollama endpoint |
 | `NVIDIA_API_KEY`, `NVIDIA_MODEL` | NVIDIA cloud provider |
 | `INFRACHAT_PROVIDER` | Default provider: `ollama` or `nvidia` |
+| `INFRACHAT_LDAP_URL`, `INFRACHAT_LDAP_BIND_PASSWORD`, `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED` | Sign-in directory (bundled lldap) and its secrets |
+| `INFRACHAT_ALLOW_REGISTRATION`, `INFRACHAT_SESSION_HOURS`, `INFRACHAT_AUTH` | Self-registration, session length, `off` to disable sign-in |
 | `INFRACHAT_MAX_TOOL_ROUNDS` | Max tool-call rounds per request before the agent is stopped (default `20`) |
 | `INFRACHAT_STREAMING` | `1` (default) streams the answer token by token, `0` disables it |
 | `INFRACHAT_ALLOWED_ORIGINS` | Browser origins accepted behind a reverse proxy that rewrites `Host` |
@@ -121,7 +149,7 @@ InfraChat rejects state-changing requests whose `Origin` header does not match t
 
 ## Security notes
 
-- InfraChat has **no authentication**. Never expose it to the internet; restrict access at the network level or put it behind an authenticating reverse proxy.
+- Users sign in with an **LDAP account** (bundled lldap, or your own server); there are no roles, so everyone who can sign in can do everything. Close self-registration once your people have accounts, and never expose InfraChat to the internet without HTTPS or a VPN. Everything is recorded in the **audit trail**.
 - Ollama is only accepted on loopback or private-network hosts.
 - The agent can run commands on your servers and manage your Proxmox cluster. Review what it does, and use least-privilege accounts and API users.
 - `.env` contains credentials: keep it out of version control (already in `.gitignore`).

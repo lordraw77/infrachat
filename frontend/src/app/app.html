@@ -1,8 +1,23 @@
+@if (!ready()) {
+  <div class="authwrap"><div class="meta">loading…</div></div>
+} @else if (authCfg()?.auth && !user()) {
+  <app-login [registration]="authCfg()!.registration" [version]="authCfg()!.version" (signedIn)="onSignedIn($event)" />
+} @else {
 <aside>
   <div class="head">
     <h1><img class="logo" src="favicon.svg" alt="" width="26" height="26">InfraChat</h1>
     <button id="theme" type="button" title="Change theme" (click)="cycleTheme()">{{ themeLabel() }}</button>
   </div>
+
+  @if (authCfg()?.auth && user(); as u) {
+    <div class="acct">
+      <button type="button" class="who" (click)="view.set(view() === 'profile' ? 'chat' : 'profile')" title="Profile and password">
+        <span class="avatar" aria-hidden="true">{{ u.display_name.charAt(0).toUpperCase() }}</span>
+        <span class="nm"><strong>{{ u.display_name }}</strong><span class="meta">{{ '@' + u.username }}</span></span>
+      </button>
+      <button type="button" class="mini" (click)="logout()" title="Sign out" aria-label="Sign out">⏻</button>
+    </div>
+  }
 
   @if (status(); as s) {
     <div>
@@ -62,6 +77,10 @@
 
   <button (click)="newChat(); view.set('chat')" [disabled]="busy()">New conversation</button>
   <button class="navbtn" (click)="view.set(view() === 'config' ? 'chat' : 'config')">{{ view() === 'config' ? '← Chat' : '⚙ Configuration' }}</button>
+  <button class="navbtn" (click)="view.set(view() === 'audit' ? 'chat' : 'audit')">{{ view() === 'audit' ? '← Chat' : '🕘 Audit trail' }}</button>
+  @if (authCfg()?.auth) {
+    <button class="navbtn" (click)="view.set(view() === 'users' ? 'chat' : 'users')">{{ view() === 'users' ? '← Chat' : '👥 Users' }}</button>
+  }
 
   <section>
     <h2>Chat history</h2>
@@ -79,6 +98,12 @@
 <main>
 @if (view() === 'config') {
   <div class="cfgwrap"><app-config (changed)="onConfigChanged()" (close)="view.set('chat')" /></div>
+} @else if (view() === 'profile' && user()) {
+  <div class="cfgwrap"><app-profile [user]="user()!" (updated)="user.set($event)" (close)="view.set('chat')" /></div>
+} @else if (view() === 'users') {
+  <div class="cfgwrap"><app-users (close)="view.set('chat')" /></div>
+} @else if (view() === 'audit') {
+  <div class="cfgwrap"><app-audit (close)="view.set('chat')" /></div>
 } @else {
   <div class="logwrap">
   <div id="log" #log (scroll)="onScroll()">
@@ -133,3 +158,4 @@
   </form>
 }
 </main>
+}

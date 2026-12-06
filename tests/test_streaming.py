@@ -114,5 +114,5 @@ def test_events_stream_tokens_then_answer(sv, agent, monkeypatch):
     sv.S.model, sv.S.available = "m", ["proxmox"]
     events = []
     sv.run_turn_events("s", "hello", lambda e, d: events.append((e, d)))
-    assert [e for e, _ in events] == ["route", "token", "token", "answer", "done"]
+    assert [e for e, _ in events] == ["route", "token", "token", "llm", "answer", "done"]
     assert dict(events)["answer"] == {"text": "Hi there"}

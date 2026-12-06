@@ -27,6 +27,10 @@ class ConfigError(ValueError):
     pass
 
 
+# Called with [(name, old, new), ...] after every change that reaches the .env file (used for the audit trail).
+CHANGE_HOOK = None
+
+
 def _fmt(value: str) -> str:
     if "\n" in value or "\r" in value:
         raise ConfigError("values cannot contain newlines")
@@ -89,6 +93,11 @@ def set_env(updates: dict[str, str | None]) -> None:
         f.write("\n".join(out) + "\n")
         f.truncate()
     _sync_environ(updates)
+    if CHANGE_HOOK:
+        try:
+            CHANGE_HOOK([(k, current.get(k) or None, v) for k, v in vals.items()])
+        except Exception:  # noqa: BLE001 - auditing must never break a configuration change
+            pass
 
 
 def _sync_environ(values: dict[str, str | None]) -> None:

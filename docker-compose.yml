@@ -11,8 +11,12 @@ services:
       INFRACHAT_PROVIDER: ${INFRACHAT_PROVIDER:-ollama}   # ollama | nvidia (can be changed from the GUI)
       # Shared cache (routing decisions, model list). If Redis is down InfraChat falls back to memory.
       INFRACHAT_REDIS_URL: ${INFRACHAT_REDIS_URL:-redis://redis:6379/0}
+      # Authentication: bundled lldap (light LDAP server). Point these to your own LDAP server if you have one.
+      INFRACHAT_LDAP_URL: ${INFRACHAT_LDAP_URL:-ldap://lldap:3890}
+      INFRACHAT_LDAP_BASE_DN: ${INFRACHAT_LDAP_BASE_DN:-dc=infrachat,dc=local}
     depends_on:
       - redis
+      - lldap
     volumes:
       # Docker-in-Docker (socket mode): MCP containers run on the host daemon.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -20,6 +24,24 @@ services:
       - infrachat-data:/app/data   # chat history
       - ./.env:/app/.env
       - ${HOME}/.ssh:/root/.ssh:ro
+
+  # Light LDAP server holding the user accounts. Not published on the host: only InfraChat talks to it.
+  # Its web UI (account administration) is published on the host at LLDAP_UI_PORT (default 17171, not 17170,
+  # which other lldap instances commonly use), on localhost only; set LLDAP_UI_BIND=0.0.0.0 to reach it from the LAN.
+  lldap:
+    image: lldap/lldap:v0.6.4
+    container_name: infrachat-lldap
+    restart: unless-stopped
+    environment:
+      LLDAP_JWT_SECRET: ${LLDAP_JWT_SECRET:?set LLDAP_JWT_SECRET in .env (see .env.example)}
+      LLDAP_KEY_SEED: ${LLDAP_KEY_SEED:?set LLDAP_KEY_SEED in .env (see .env.example)}
+      LLDAP_LDAP_BASE_DN: ${INFRACHAT_LDAP_BASE_DN:-dc=infrachat,dc=local}
+      # Password of the directory admin, which InfraChat uses as its service account.
+      LLDAP_LDAP_USER_PASS: ${INFRACHAT_LDAP_BIND_PASSWORD:?set INFRACHAT_LDAP_BIND_PASSWORD in .env (see .env.example)}
+    ports:
+      - "${LLDAP_UI_BIND:-127.0.0.1}:${LLDAP_UI_PORT:-17171}:17170"
+    volumes:
+      - lldap-data:/data
 
   redis:
     image: redis:7.4-alpine
@@ -35,3 +57,4 @@ services:
 
 volumes:
   infrachat-data:
+  lldap-data:

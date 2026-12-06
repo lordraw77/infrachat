@@ -211,6 +211,53 @@
       </div>
     </div>
     }
+    @case ('auth') {
+    <h2>Authentication (LDAP)</h2>
+    <div class="card form">
+      <div class="field">
+        <label class="check"><input type="checkbox" [(ngModel)]="authForm.enabled"> Require sign-in</label>
+        <p class="meta">Users sign in with an account of the LDAP directory below. Turning this off lets anyone who can
+          reach the page use InfraChat. Settings are tested against the directory before they are saved.</p>
+      </div>
+      <div class="field">
+        <label for="a-url">LDAP URL</label>
+        <input id="a-url" [(ngModel)]="authForm.url" placeholder="ldap://lldap:3890">
+        <p class="meta">The bundled lldap server in <span class="mono">docker-compose.yml</span>, or any LDAP server
+          (<span class="mono">ldaps://</span> is supported).</p>
+      </div>
+      <div class="field"><label for="a-base">Base DN</label><input id="a-base" [(ngModel)]="authForm.base_dn" placeholder="dc=infrachat,dc=local"></div>
+      <div class="field"><label for="a-udn">Users DN</label><input id="a-udn" [(ngModel)]="authForm.users_dn" placeholder="ou=people,dc=infrachat,dc=local"></div>
+      <div class="field"><label for="a-bdn">Service account (bind DN)</label><input id="a-bdn" [(ngModel)]="authForm.bind_dn" placeholder="uid=admin,ou=people,dc=infrachat,dc=local">
+        <p class="meta">Used to search users and to create users and change passwords (registration, user management).</p></div>
+      <div class="field"><label for="a-bpw">Service account password</label>
+        <input id="a-bpw" type="password" [(ngModel)]="authForm.bind_password" autocomplete="new-password"
+          [placeholder]="c.auth.bind_password_set ? '•••••••• (unchanged)' : ''"></div>
+      <div class="field">
+        <label for="a-flv">Directory type</label>
+        <select id="a-flv" [(ngModel)]="authForm.flavor">
+          <option value="lldap">lldap (bundled)</option>
+          <option value="generic">generic LDAP</option>
+        </select>
+        <p class="meta">Editing and deleting users uses the lldap API for lldap, and plain LDAP operations otherwise.</p>
+      </div>
+      @if (authForm.flavor === 'lldap') {
+        <div class="field"><label for="a-lurl">lldap web URL</label><input id="a-lurl" [(ngModel)]="authForm.lldap_url" placeholder="http://lldap:17170"></div>
+      }
+      <div class="field">
+        <label class="check"><input type="checkbox" [(ngModel)]="authForm.registration"> Allow self-registration</label>
+        <p class="meta">Shows "Create account" on the sign-in page. Close it once everybody has an account.</p>
+      </div>
+      <div class="field">
+        <label for="a-hrs">Session length (hours)</label>
+        <input id="a-hrs" type="number" min="1" class="short" [(ngModel)]="authForm.session_hours">
+        <p class="meta">A session stays open while it is used; this is how long it survives without activity.</p>
+      </div>
+      <div class="row">
+        <button type="button" class="primary" [disabled]="busy()" (click)="saveAuth()">Save</button>
+        <button type="button" [disabled]="busy()" (click)="testAuth()">Test the directory</button>
+      </div>
+    </div>
+    }
     }
   } @else { <div class="meta">loading…</div> }
 </div>

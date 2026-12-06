@@ -51,14 +51,19 @@ Slow model calls and tool calls run in helper threads, so **Stop** can abandon t
 
 ## HTTP API
 
-All routes are under `/api`. Write requests need a matching `Origin` (see [Reverse proxy](reverse-proxy.md)).
+All routes are under `/api`. Write requests need a matching `Origin` (see [Reverse proxy](reverse-proxy.md)). With authentication on, every route except `/auth/config`, `/auth/login` and `/auth/register` needs the session cookie and answers `401` without it.
 
 | Method and path | Purpose |
 | --- | --- |
 | `GET /status` | Version, provider, model(s), MCPs and their tools, SSH servers |
 | `POST /provider`, `POST /model` | Switch provider or model (refused while a request runs) |
 | `POST /chat` | Send a message `{message, session}`; streams events |
-| `POST /stop` | Stop the running request |
+| `POST /stop` | Stop your running request `{session}` |
+| `GET /auth/config`, `GET /auth/me`, `POST /auth/login`, `POST /auth/logout`, `POST /auth/register` | Sign-in state and session |
+| `PUT /auth/profile`, `POST /auth/password` | Your profile and password |
+| `GET`/`POST /users`, `PUT`/`DELETE /users/{name}`, `POST /users/{name}/password` | User management |
+| `GET /audit`, `GET /audit/facets`, `GET /audit/export` | Audit trail (filters: `q user category action status chat ip since until`) |
+| `PUT /config/auth`, `POST /config/auth/test` | Directory settings |
 | `GET /chats`, `GET /chats/{id}`, `DELETE /chats/{id}` | Chat history |
 | `GET /config` | Full configuration (secrets masked) |
 | `PUT /config/ollama`, `PUT /config/proxmox`, `PUT /config/linux`, `PUT /config/settings` | Update a section |
@@ -66,12 +71,14 @@ All routes are under `/api`. Write requests need a matching `Origin` (see [Rever
 | `POST /config/servers`, `PUT`/`DELETE /config/servers/{n}` | Manage SSH servers |
 | `POST /config/mcp/{domain}/restart` | Restart an MCP |
 
-Configuration changes take the turn lock too, so they never happen in the middle of a request.
+Chat requests of different users run concurrently (one per chat). A configuration change needs the agent idle: it is refused with `409` while any request runs, and new requests are refused while it is applied.
 
 ## Storage
 
 - `.env`: configuration (edited in place; a backup of the previous version is written to the data directory).
-- `data/chats/<id>.json`: one file per chat with its events and LLM history.
+- `data/chats/<id>.json`: one file per chat with its owner, events and LLM history.
+- `data/infrachat.db` (SQLite): login sessions (token hashes) and the append-only [audit trail](audit.md).
+- The user accounts are not stored by InfraChat: they are in the LDAP directory (`lldap-data` volume for the bundled lldap).
 
 ## The MCP servers
 

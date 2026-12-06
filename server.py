@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextvars
+import secrets
+import hashlib
 import importlib.util
 import ipaddress
 import json
@@ -30,12 +33,15 @@ from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
+from fastapi.responses import Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 import uvicorn
 from openai import BadRequestError, UnprocessableEntityError
 
 import cache
 import config_store as cfg
+import directory
+import store
 
 HERE = Path(__file__).resolve().parent
 AGENT_PATH = HERE / "mcp_agent.py"
@@ -91,6 +97,40 @@ def assert_local_ollama() -> str:
 
 
 # ── Application state ─────────────────────────────────────────────────────────
+class Gate:
+    """Chat turns of different users run concurrently; a configuration change needs the agent idle.
+
+    `enter()`/`leave()` bracket a turn, `acquire()`/`release()` an exclusive section (same call
+    shape as a Lock, so the configuration code stays unchanged)."""
+
+    def __init__(self) -> None:
+        self._mu = threading.Lock()
+        self.active = 0
+        self.exclusive = False
+
+    def enter(self) -> bool:
+        with self._mu:
+            if self.exclusive:
+                return False
+            self.active += 1
+            return True
+
+    def leave(self) -> None:
+        with self._mu:
+            self.active = max(0, self.active - 1)
+
+    def acquire(self, blocking: bool = False) -> bool:
+        with self._mu:
+            if self.exclusive or self.active:
+                return False
+            self.exclusive = True
+            return True
+
+    def release(self) -> None:
+        with self._mu:
+            self.exclusive = False
+
+
 class State:
     def __init__(self) -> None:
         self.llm: Any = None
@@ -98,8 +138,10 @@ class State:
         self.registry = agent.ToolRegistry()
         self.available: list[str] = []
         self.sessions: dict[str, list[dict]] = {}
-        self.turn_lock = threading.Lock()   # one LLM turn at a time
-        self.cancel = threading.Event()     # stop request for the current turn
+        self.turn_lock = Gate()             # many chat turns at once, or one configuration change alone
+        self.cancel = threading.Event()     # legacy global stop (single-user / tests)
+        self.turns: dict[str, tuple[str, threading.Event]] = {}   # chat id -> (user, its own stop event)
+        self.owners: dict[str, str] = {}    # chat id -> user
         self.mcp_errors: dict[str, str] = {}
         self.events: dict[str, list] = {}   # session -> UI events (to rebuild the history)
         self.provider = "ollama"
@@ -107,6 +149,87 @@ class State:
 
 
 S = State()
+
+# ── Request context, authentication helpers and audit ─────────────────────────────
+COOKIE = "infrachat_session"
+LOCAL_USER = "local"          # the single implicit user when authentication is off
+PUBLIC_PATHS = {"/api/auth/config", "/api/auth/login", "/api/auth/register"}
+CTX: contextvars.ContextVar[dict] = contextvars.ContextVar("infrachat_ctx", default={})
+
+
+def auth_enabled() -> bool:
+    return directory.enabled()
+
+
+def session_ttl() -> float:
+    raw = os.getenv("INFRACHAT_SESSION_HOURS", "")
+    return (int(raw) if raw.isdigit() and int(raw) > 0 else 12) * 3600.0
+
+
+def registration_allowed() -> bool:
+    return os.getenv("INFRACHAT_ALLOW_REGISTRATION", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def current_user() -> str:
+    return CTX.get().get("user", "")
+
+
+def audit(category: str, action: str, **kw: Any) -> None:
+    """Append an audit event attributed to the current request (user, address, browser, session)."""
+    c = CTX.get()
+    for ctx_key, field in (("user", "user"), ("ip", "ip"), ("ua", "ua"), ("sid", "session")):
+        kw.setdefault(field, c.get(ctx_key, ""))
+    store.STORE.audit(category, action, **kw)
+
+
+def _config_changed(changes: list) -> None:
+    """Every change that reaches .env is audited with old and new values (secrets are not shown)."""
+    for name, old, new in changes:
+        secret = bool(store._SECRET_KEY.search(name))
+        if secret:
+            detail = {"secret": True, "action": "removed" if new is None else ("set" if old is None else "changed")}
+        else:
+            show = lambda v: _mask_url(v) if v and "://" in v else v  # noqa: E731
+            detail = {"old": show(old), "new": show(new)}
+        audit("config", "change", target=name, detail=detail)
+
+
+cfg.CHANGE_HOOK = _config_changed
+
+
+class Limiter:
+    """Sliding-window counter, in memory (login throttling)."""
+
+    def __init__(self) -> None:
+        self.hits: dict[str, list[float]] = {}
+        self.mu = threading.Lock()
+
+    def count(self, key: str, window: float) -> int:
+        now = time.time()
+        with self.mu:
+            xs = [t for t in self.hits.get(key, []) if now - t < window]
+            self.hits[key] = xs
+            return len(xs)
+
+    def add(self, key: str) -> None:
+        with self.mu:
+            self.hits.setdefault(key, []).append(time.time())
+
+    def clear(self, key: str) -> None:
+        with self.mu:
+            self.hits.pop(key, None)
+
+
+LOGIN_FAILS = Limiter()
+REGISTRATIONS = Limiter()
+
+
+def client_ip(request: Request) -> str:
+    if os.getenv("INFRACHAT_TRUST_PROXY", "").strip().lower() in ("1", "true", "yes", "on"):
+        fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if fwd:
+            return fwd
+    return request.client.host if request.client else ""
 
 
 def ollama_models() -> list[str]:
@@ -203,9 +326,31 @@ def save_chat(sid: str) -> None:
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps({
         "id": sid, "title": first.strip().replace("\n", " ")[:80], "updated": time.time(),
-        "history": S.sessions.get(sid, []), "events": events,
+        "owner": S.owners.get(sid, ""), "history": S.sessions.get(sid, []), "events": events,
     }, ensure_ascii=False), encoding="utf-8")
     tmp.replace(f)
+
+
+class ChatForbidden(Exception):
+    """The chat belongs to another user."""
+
+
+def claim_chat(sid: str, user: str) -> None:
+    """Make `user` the owner of a new chat, or check that they own an existing one.
+    With authentication off there is one implicit user and nothing to check."""
+    if not auth_enabled():
+        return
+    owner = S.owners.get(sid)
+    if owner is None:
+        saved = load_chat(sid)
+        owner = (saved or {}).get("owner") or ""
+        if saved is not None and not owner:
+            raise ChatForbidden  # a chat without an owner is never handed out after the migration
+        if owner:
+            S.owners[sid] = owner
+    if owner and owner != user:
+        raise ChatForbidden
+    S.owners[sid] = user
 
 
 def ensure_loaded(sid: str) -> list[dict]:
@@ -359,15 +504,17 @@ def chat_completion(llm: Any, kwargs: dict, cancel: threading.Event, on_token) -
     return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=usage)
 
 
-def run_turn_events(session: str, user_input: str, emit) -> None:
-    """Equivalent of agent.run_turn, but emits events instead of printing."""
+def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event | None = None) -> None:
+    """Equivalent of agent.run_turn, but emits events instead of printing.
+    `cancel` is this turn's own stop event (the global one when not given)."""
+    cancel = cancel or S.cancel
     history = ensure_loaded(session)
     start_len = len(history)
     t_start = time.perf_counter()
     in_tok = out_tok = 0
 
     def stopped() -> bool:
-        if not S.cancel.is_set():
+        if not cancel.is_set():
             return False
         del history[start_len + 1:]  # keep the question, discard partial messages (tool_calls without a response)
         emit("stopped", {"sec": round(time.perf_counter() - t_start, 2)})
@@ -376,14 +523,15 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
     ctx, recent = agent.recent_context(history, S.registry)  # before adding the new question
     history.append({"role": "user", "content": user_input})
     llm, model, available = S.llm, S.model, S.available
+    route_info: dict = {}
     try:
         domains = run_cancellable(
-            lambda: agent.route_request(llm, model, user_input, available, ctx, recent), S.cancel)
+            lambda: agent.route_request(llm, model, user_input, available, ctx, recent, info=route_info), cancel)
     except Cancelled:
         stopped()
         return
     log(f"turn: routed to {domains}")
-    emit("route", {"domains": domains})
+    emit("route", {"domains": domains, "via": route_info.get("via", "")})
     tools = S.registry.tools_for(domains)
     system = {"role": "system", "content": agent.build_system_prompt(domains)}
     limit = agent.max_tool_rounds()
@@ -401,17 +549,20 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
         if tools:
             kwargs.update(tools=tools, tool_choice="auto")
         try:
-            resp = chat_completion(llm, kwargs, S.cancel, lambda text: emit("token", {"text": text}))
+            resp = chat_completion(llm, kwargs, cancel, lambda text: emit("token", {"text": text}))
         except Cancelled:
             stopped()
             return
         if not resp.choices:
             raise RuntimeError(f"The model returned no choices: {getattr(resp, 'error', '')}")
-        if resp.usage:
-            in_tok += resp.usage.prompt_tokens
-            out_tok += resp.usage.completion_tokens
-            emit("llm", {"sec": round(time.perf_counter() - t0, 2),
-                         "prompt": resp.usage.prompt_tokens, "completion": resp.usage.completion_tokens})
+        usage = resp.usage
+        if usage:
+            in_tok += usage.prompt_tokens
+            out_tok += usage.completion_tokens
+        emit("llm", {"sec": round(time.perf_counter() - t0, 2), "model": model, "provider": S.provider,
+                     "round": rounds + 1, "prompt": usage.prompt_tokens if usage else None,
+                     "completion": usage.completion_tokens if usage else None,
+                     "tool_calls": len(getattr(resp.choices[0].message, "tool_calls", None) or [])})
         if stopped():
             return
 
@@ -435,7 +586,7 @@ def run_turn_events(session: str, user_input: str, emit) -> None:
             emit("tool_call", {"id": tc["id"], "name": fn, "args": args})
             t1 = time.perf_counter()
             try:
-                result = run_cancellable(lambda: S.registry.call(fn, args), S.cancel)
+                result = run_cancellable(lambda: S.registry.call(fn, args), cancel)
             except Cancelled:
                 emit("tool_result", {"id": tc["id"], "name": fn, "sec": round(time.perf_counter() - t1, 2), "error": True,
                                      "result": "Cancelled by the user (the operation may still be running on the target)."})
@@ -488,12 +639,377 @@ async def guard(request: Request, call_next):
             ok = False
         if not ok:
             return JSONResponse({"error": "origin not allowed"}, status_code=403)
+    # Authentication: every /api route except the public ones needs a valid session when it is enabled.
+    ip, ua = client_ip(request), request.headers.get("user-agent", "")
+    token = request.cookies.get(COOKIE, "")
+    user, sid = LOCAL_USER, ""
+    if auth_enabled():
+        user = ""
+        if token and request.url.path.startswith("/api/"):
+            sess = await asyncio.to_thread(store.STORE.get_session, token, session_ttl())
+            if sess:
+                user, sid = sess["username"], store.hash_token(token)[:12]
+        if request.url.path.startswith("/api/") and request.url.path not in PUBLIC_PATHS and not user:
+            return JSONResponse({"error": "authentication required"}, status_code=401)
+    CTX.set({"user": user, "ip": ip, "ua": ua, "sid": sid, "token": token})
     resp = await call_next(request)
     resp.headers["Content-Security-Policy"] = CSP
     resp.headers["Cache-Control"] = "no-store"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
     return resp
+
+
+# ── Authentication ─────────────────────────────────────────────────────────────
+def _err(message: str, status: int = 400, **extra: Any) -> JSONResponse:
+    return JSONResponse({"error": message, **extra}, status_code=status)
+
+
+def _secure_cookie(request: Request) -> bool:
+    proto = request.url.scheme
+    if os.getenv("INFRACHAT_TRUST_PROXY", "").strip().lower() in ("1", "true", "yes", "on"):
+        proto = request.headers.get("x-forwarded-proto", proto)
+    return proto == "https" or os.getenv("INFRACHAT_COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _public_user(u: dict) -> dict:
+    return {"username": u["username"], "display_name": u.get("display_name") or u["username"],
+            "email": u.get("email", ""), "service": u["username"] == directory.service_username()}
+
+
+def _start_session(request: Request, user: dict) -> JSONResponse:
+    token = secrets.token_urlsafe(32)
+    store.STORE.create_session(token, user["username"], session_ttl(), client_ip(request), request.headers.get("user-agent", ""))
+    resp = JSONResponse({"user": _public_user(user)})
+    resp.set_cookie(COOKIE, token, max_age=int(session_ttl()), httponly=True, samesite="lax",
+                    secure=_secure_cookie(request), path="/")
+    CTX.set({**CTX.get(), "user": user["username"], "sid": store.hash_token(token)[:12], "token": token})
+    return resp
+
+
+def adopt_legacy_chats(user: str) -> int:
+    """Chats saved before authentication existed have no owner: the first person to sign in gets them."""
+    marker = DATA_DIR / ".legacy_chats_adopted"
+    if marker.exists() or not CHATS_DIR.is_dir():
+        return 0
+    n = 0
+    for f in CHATS_DIR.glob("*.json"):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            if not d.get("owner"):
+                d["owner"] = user
+                f.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+                n += 1
+        except (OSError, ValueError):
+            continue
+    try:
+        marker.write_text(f"{user}\n", encoding="utf-8")
+    except OSError:
+        pass
+    return n
+
+
+@app.get("/api/auth/config")
+async def auth_config() -> dict:
+    return {"auth": auth_enabled(), "registration": auth_enabled() and registration_allowed(), "version": VERSION}
+
+
+@app.get("/api/auth/me")
+async def auth_me():
+    name = current_user()
+    if not auth_enabled():
+        return {"user": {"username": LOCAL_USER, "display_name": "Local user", "email": "", "service": False}, "auth": False}
+    cached = cache.CACHE.get(cache.make_key("user", name))
+    if cached:
+        return {"user": json.loads(cached), "auth": True}
+    try:
+        u = await asyncio.to_thread(directory.get_user, name)
+    except directory.DirectoryError:
+        u = None
+    if u is None:  # directory down, or the account was deleted meanwhile
+        u = {"username": name, "display_name": name, "email": ""}
+    pub = _public_user(u)
+    cache.CACHE.set(cache.make_key("user", name), json.dumps(pub), ttl=30)
+    return {"user": pub, "auth": True}
+
+
+@app.post("/api/auth/login")
+async def auth_login(request: Request):
+    if not auth_enabled():
+        return _err("authentication is not enabled", 400)
+    b = await request.json()
+    username, password = str(b.get("username", "")).strip().lower(), str(b.get("password", ""))
+    ip = client_ip(request)
+    keys = (f"{ip}|{username}", f"{ip}|*")
+    if LOGIN_FAILS.count(keys[0], 300) >= 5 or LOGIN_FAILS.count(keys[1], 300) >= 30:
+        audit("auth", "login", target=username, status="blocked", detail={"reason": "too many failed attempts"})
+        return _err("too many failed attempts: wait a few minutes and try again", 429)
+    try:
+        user = await asyncio.to_thread(directory.authenticate, username, password)
+    except directory.DirectoryError as exc:
+        audit("auth", "login", target=username, status="error", detail={"reason": str(exc)})
+        return _err(str(exc), exc.status)
+    if user is None:
+        for k in keys:
+            LOGIN_FAILS.add(k)
+        audit("auth", "login", target=username, status="failed", detail={"reason": "wrong username or password"})
+        return _err("wrong username or password", 401)
+    LOGIN_FAILS.clear(keys[0])
+    resp = _start_session(request, user)
+    adopted = await asyncio.to_thread(adopt_legacy_chats, user["username"])
+    audit("auth", "login", target=user["username"], detail={"adopted_chats": adopted} if adopted else None)
+    if adopted:
+        audit("chat", "adopt-legacy", target=user["username"], detail={"chats": adopted})
+    return resp
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request):
+    token = request.cookies.get(COOKIE, "")
+    if token:
+        await asyncio.to_thread(store.STORE.delete_session, token)
+    audit("auth", "logout", target=current_user())
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(COOKIE, path="/")
+    return resp
+
+
+@app.post("/api/auth/register")
+async def auth_register(request: Request):
+    if not auth_enabled() or not registration_allowed():
+        return _err("self-registration is disabled", 403)
+    b = await request.json()
+    ip = client_ip(request)
+    if REGISTRATIONS.count(ip, 3600) >= 10:
+        return _err("too many registrations from this address: try again later", 429)
+    username = str(b.get("username", "")).strip().lower()
+    try:
+        await asyncio.to_thread(directory.create_user, username, str(b.get("password", "")),
+                                str(b.get("display_name", "")), str(b.get("email", "")))
+    except directory.DirectoryError as exc:
+        audit("auth", "register", target=username, status="error", detail={"reason": str(exc)})
+        return _err(str(exc), exc.status)
+    REGISTRATIONS.add(ip)
+    user = await asyncio.to_thread(directory.get_user, username) or {"username": username}
+    resp = _start_session(request, user)
+    adopted = await asyncio.to_thread(adopt_legacy_chats, username)
+    audit("auth", "register", target=username, detail={"display_name": b.get("display_name", ""), "email": b.get("email", "")})
+    audit("auth", "login", target=username, detail={"via": "registration"})
+    if adopted:
+        audit("chat", "adopt-legacy", target=username, detail={"chats": adopted})
+    return resp
+
+
+@app.put("/api/auth/profile")
+async def auth_profile(request: Request):
+    if not auth_enabled():
+        return _err("authentication is not enabled", 400)
+    b = await request.json()
+    name = current_user()
+    try:
+        u = await asyncio.to_thread(directory.update_user, name, b.get("display_name"), b.get("email"))
+    except directory.DirectoryError as exc:
+        audit("user", "profile", target=name, status="error", detail={"reason": str(exc)})
+        return _err(str(exc), exc.status)
+    cache.CACHE.set(cache.make_key("user", name), json.dumps(_public_user(u)), ttl=1)
+    audit("user", "profile", target=name, detail={"display_name": u["display_name"], "email": u["email"]})
+    return {"user": _public_user(u)}
+
+
+@app.post("/api/auth/password")
+async def auth_password(request: Request):
+    if not auth_enabled():
+        return _err("authentication is not enabled", 400)
+    b = await request.json()
+    name = current_user()
+    try:
+        await asyncio.to_thread(directory.change_password, name, str(b.get("current", "")), str(b.get("new", "")))
+    except directory.DirectoryError as exc:
+        audit("user", "password-change", target=name, status="error", detail={"reason": str(exc)})
+        return _err(str(exc), exc.status)
+    closed = await asyncio.to_thread(store.STORE.delete_user_sessions, name, CTX.get().get("token"))
+    audit("user", "password-change", target=name, detail={"other_sessions_closed": closed})
+    return {"ok": True, "other_sessions_closed": closed}
+
+
+# ── Users (any signed-in user can manage every account) ─────────────────────────
+@app.get("/api/users")
+async def users_list():
+    try:
+        users = await asyncio.to_thread(directory.list_users)
+    except directory.DirectoryError as exc:
+        return _err(str(exc), exc.status)
+    seen = await asyncio.to_thread(store.STORE.last_seen)
+    now = time.time()
+    me = current_user()
+    return {"users": [{**_public_user(u), "created": u.get("created", ""), "you": u["username"] == me,
+                       "online": now - seen.get(u["username"], 0) < 300,
+                       "last_seen": seen.get(u["username"])} for u in users],
+            "registration": registration_allowed()}
+
+
+@app.post("/api/users")
+async def users_create(request: Request):
+    b = await request.json()
+    username = str(b.get("username", "")).strip().lower()
+    try:
+        u = await asyncio.to_thread(directory.create_user, username, str(b.get("password", "")),
+                                    str(b.get("display_name", "")), str(b.get("email", "")))
+    except directory.DirectoryError as exc:
+        audit("user", "create", target=username, status="error", detail={"reason": str(exc)})
+        return _err(str(exc), exc.status)
+    audit("user", "create", target=username, detail={"display_name": u["display_name"], "email": u["email"]})
+    return {"user": u}
+
+
+@app.put("/api/users/{username}")
+async def users_update(username: str, request: Request):
+    b = await request.json()
+    try:
+        u = await asyncio.to_thread(directory.update_user, username, b.get("display_name"), b.get("email"))
+    except directory.DirectoryError as exc:
+        audit("user", "update", target=username, status="error", detail={"reason": str(exc)})
+        return _err(str(exc), exc.status)
+    cache.CACHE.set(cache.make_key("user", u["username"]), json.dumps(_public_user(u)), ttl=1)
+    audit("user", "update", target=u["username"], detail={"display_name": u["display_name"], "email": u["email"]})
+    return {"user": u}
+
+
+@app.post("/api/users/{username}/password")
+async def users_reset_password(username: str, request: Request):
+    b = await request.json()
+    try:
+        name = directory.normalize_username(username)
+        if name == directory.service_username():
+            return _err("this is the account InfraChat uses to reach the directory: change its password in the "
+                        "directory and in INFRACHAT_LDAP_BIND_PASSWORD", 400)
+        await asyncio.to_thread(directory.set_password, name, str(b.get("password", "")))
+    except directory.DirectoryError as exc:
+        audit("user", "password-reset", target=username, status="error", detail={"reason": str(exc)})
+        return _err(str(exc), exc.status)
+    closed = await asyncio.to_thread(store.STORE.delete_user_sessions, name,
+                                     CTX.get().get("token") if name == current_user() else None)
+    audit("user", "password-reset", target=name, detail={"sessions_closed": closed})
+    return {"ok": True}
+
+
+@app.delete("/api/users/{username}")
+async def users_delete(username: str):
+    try:
+        name = directory.normalize_username(username)
+        if name == current_user():
+            return _err("you cannot delete your own account", 400)
+        if name == directory.service_username():
+            return _err("this is the account InfraChat uses to reach the directory: it cannot be deleted here", 400)
+        await asyncio.to_thread(directory.delete_user, name)
+    except directory.DirectoryError as exc:
+        audit("user", "delete", target=username, status="error", detail={"reason": str(exc)})
+        return _err(str(exc), exc.status)
+    closed = await asyncio.to_thread(store.STORE.delete_user_sessions, name)
+    audit("user", "delete", target=name, detail={"sessions_closed": closed})
+    return {"ok": True}
+
+
+# ── Audit trail ─────────────────────────────────────────────────────────────────
+def _audit_filters(request: Request) -> dict:
+    p = request.query_params
+    out = {k: p.get(k, "") for k in ("user", "category", "action", "status", "chat", "ip", "q")}
+    for k in ("since", "until"):
+        try:
+            out[k] = float(p[k]) if p.get(k) else ""
+        except ValueError:
+            out[k] = ""
+    return out
+
+
+@app.get("/api/audit")
+async def audit_list(request: Request):
+    p = request.query_params
+    before = int(p["before"]) if p.get("before", "").isdigit() else None
+    limit = int(p["limit"]) if p.get("limit", "").isdigit() else 100
+    return await asyncio.to_thread(store.STORE.audit_query, _audit_filters(request), limit, before)
+
+
+@app.get("/api/audit/facets")
+async def audit_facets():
+    return await asyncio.to_thread(store.STORE.audit_facets)
+
+
+@app.get("/api/audit/export")
+async def audit_export(request: Request):
+    fmt = "json" if request.query_params.get("format") == "json" else "csv"
+    f = _audit_filters(request)
+    body, mime = await asyncio.to_thread(store.STORE.audit_export, f, fmt)
+    audit("audit", "export", target=fmt, detail={"filters": {k: v for k, v in f.items() if v}})
+    return Response(body, media_type=mime + "; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="infrachat-audit.{fmt}"'})
+
+
+# ── Authentication settings ─────────────────────────────────────────────────────
+AUTH_ENV = {"url": "INFRACHAT_LDAP_URL", "base_dn": "INFRACHAT_LDAP_BASE_DN", "users_dn": "INFRACHAT_LDAP_USERS_DN",
+            "bind_dn": "INFRACHAT_LDAP_BIND_DN", "flavor": "INFRACHAT_LDAP_FLAVOR", "lldap_url": "INFRACHAT_LLDAP_URL"}
+
+
+def auth_snapshot() -> dict:
+    return {"enabled": auth_enabled(), "url": os.getenv("INFRACHAT_LDAP_URL", ""),
+            "base_dn": directory.base_dn(), "users_dn": directory.users_dn(), "bind_dn": directory.bind_dn(),
+            "bind_password_set": bool(os.getenv("INFRACHAT_LDAP_BIND_PASSWORD")), "flavor": directory.flavor(),
+            "lldap_url": os.getenv("INFRACHAT_LLDAP_URL", "http://lldap:17170"),
+            "registration": registration_allowed(),
+            "session_hours": int(session_ttl() // 3600)}
+
+
+@app.put("/api/config/auth")
+async def put_auth(request: Request):
+    """Save the directory settings, but only keep them if the directory can be reached with them:
+    a wrong value here would lock everybody (including the person editing) out."""
+    b = await request.json()
+
+    def fn():
+        names = [*AUTH_ENV.values(), "INFRACHAT_LDAP_BIND_PASSWORD", "INFRACHAT_ALLOW_REGISTRATION",
+                 "INFRACHAT_SESSION_HOURS", "INFRACHAT_AUTH"]
+        previous = {k: (os.getenv(k) or None) for k in names}
+        upd: dict[str, str | None] = {}
+        for key, env in AUTH_ENV.items():
+            if key in b:
+                val = str(b[key] or "").strip()
+                if key == "url" and val and urlparse(val).scheme not in ("ldap", "ldaps"):
+                    raise cfg.ConfigError("LDAP URL must start with ldap:// or ldaps://")
+                if key == "flavor" and val not in ("", "lldap", "generic"):
+                    raise cfg.ConfigError("flavor must be lldap or generic")
+                upd[env] = val or None
+        if b.get("bind_password"):
+            upd["INFRACHAT_LDAP_BIND_PASSWORD"] = str(b["bind_password"])
+        if "registration" in b:
+            upd["INFRACHAT_ALLOW_REGISTRATION"] = "1" if b["registration"] else "0"
+        if "session_hours" in b:
+            raw = str(b["session_hours"]).strip()
+            if raw and (not raw.isdigit() or not 1 <= int(raw) <= 24 * 90):
+                raise cfg.ConfigError("session length must be a number of hours between 1 and 2160")
+            upd["INFRACHAT_SESSION_HOURS"] = str(int(raw)) if raw else None
+        if "enabled" in b:
+            upd["INFRACHAT_AUTH"] = None if b["enabled"] else "off"
+        if upd.get("INFRACHAT_AUTH") == "off" and auth_enabled() and not b.get("confirm_disable"):
+            raise cfg.ConfigError("turning authentication off lets anyone who can reach this page run commands "
+                                  "on your servers: confirm to proceed")
+        cfg.set_env(upd)
+        if directory.enabled():
+            try:
+                directory.test_connection()
+            except directory.DirectoryError as exc:
+                cfg.set_env({k: v for k, v in previous.items() if k in upd})  # roll back
+                raise cfg.ConfigError(f"settings not saved, the directory test failed: {exc}") from exc
+
+    return await asyncio.to_thread(apply_config, fn)
+
+
+@app.post("/api/config/auth/test")
+async def test_auth():
+    try:
+        out = await asyncio.to_thread(directory.test_connection)
+    except directory.DirectoryError as exc:
+        return _err(str(exc), exc.status)
+    return out
 
 
 @app.get("/api/status")
@@ -522,12 +1038,15 @@ async def set_provider(request: Request):
         return JSONResponse({"error": "provider not available"}, status_code=400)
     if not S.turn_lock.acquire(blocking=False):
         return JSONResponse({"error": "another request is in progress"}, status_code=409)
+    before = (S.provider, S.model)
     try:
         await asyncio.to_thread(use_provider, name)
     except (ValueError, SystemExit) as exc:
+        audit("config", "provider", target=name, status="error", detail={"error": str(exc)})
         return JSONResponse({"error": str(exc)}, status_code=400)
     finally:
         S.turn_lock.release()
+    audit("config", "provider", target=name, detail={"from": before[0], "model_from": before[1], "model": S.model})
     return {"provider": S.provider, "model": S.model}
 
 
@@ -538,21 +1057,30 @@ async def set_model(request: Request):
         return JSONResponse({"error": "model not available for the current provider"}, status_code=400)
     if not S.turn_lock.acquire(blocking=False):  # never change the model in the middle of a turn
         return JSONResponse({"error": "another request is in progress"}, status_code=409)
+    before = S.model
     try:
         S.model = name
     finally:
         S.turn_lock.release()
+    audit("config", "model", target=name, detail={"from": before, "provider": S.provider})
     return {"model": S.model}
+
+
+def _owned(d: dict, user: str) -> bool:
+    return (not auth_enabled()) or d.get("owner") == user
 
 
 @app.get("/api/chats")
 async def list_chats() -> list[dict]:
+    user = current_user()
+
     def scan() -> list[dict]:
         out = []
         for f in CHATS_DIR.glob("*.json"):
             try:
                 d = json.loads(f.read_text(encoding="utf-8"))
-                out.append({"id": d["id"], "title": d["title"], "updated": d["updated"]})
+                if _owned(d, user):
+                    out.append({"id": d["id"], "title": d["title"], "updated": d["updated"]})
             except (OSError, ValueError, KeyError):
                 continue
         return sorted(out, key=lambda c: c["updated"], reverse=True)
@@ -564,8 +1092,9 @@ async def get_chat(sid: str):
     if not _SID_RE.match(sid):
         return JSONResponse({"error": "invalid chat id"}, status_code=400)
     d = await asyncio.to_thread(load_chat, sid)
-    if d is None:
+    if d is None or not _owned(d, current_user()):
         return JSONResponse({"error": "chat not found"}, status_code=404)
+    audit("chat", "open", chat=sid, target=d["title"])
     return {"id": sid, "title": d["title"], "events": d["events"]}
 
 
@@ -573,16 +1102,69 @@ async def get_chat(sid: str):
 async def delete_chat(sid: str):
     if not _SID_RE.match(sid):
         return JSONResponse({"error": "invalid chat id"}, status_code=400)
+    d = load_chat(sid)
+    if d is not None and not _owned(d, current_user()):
+        return JSONResponse({"error": "chat not found"}, status_code=404)
+    if sid in S.turns:
+        return JSONResponse({"error": "this chat has a request in progress: stop it first"}, status_code=409)
     S.sessions.pop(sid, None)
     S.events.pop(sid, None)
+    S.owners.pop(sid, None)
     _chat_file(sid).unlink(missing_ok=True)
+    audit("chat", "delete", chat=sid, target=(d or {}).get("title", ""),
+          detail={"messages": len((d or {}).get("history", []))})
     return {"ok": True}
 
 
 @app.post("/api/stop")
-async def stop() -> dict:
-    S.cancel.set()
+async def stop(request: Request) -> dict:
+    """Stop the caller's running request (the one of the given chat, or all of theirs)."""
+    try:
+        sid = (await request.json()).get("session")
+    except ValueError:
+        sid = None
+    user, stopped = current_user(), []
+    for chat_id, (owner, ev) in list(S.turns.items()):
+        if owner == user and (not sid or sid == chat_id):
+            ev.set()
+            stopped.append(chat_id)
+    if not auth_enabled() and not S.turns:
+        S.cancel.set()
+    audit("chat", "stop", chat=sid or "", detail={"chats": stopped})
     return {"ok": True}
+
+
+def _audit_turn_event(meta: dict, sid: str, ev: str, data: dict, pending: dict) -> None:
+    """Record one chat event in the audit trail (the emit() of a turn calls this for every event)."""
+    def rec(category: str, action: str, **kw: Any) -> None:
+        store.STORE.audit(category, action, user=meta["user"], ip=meta["ip"], ua=meta["ua"], session=meta["sid"],
+                          chat=sid, **kw)
+
+    if ev == "user":
+        text, cut = store.clip(data["text"])
+        rec("chat", "message", target=text[:100], detail={"text": text, "chars": len(data["text"]), "truncated": cut})
+    elif ev == "route":
+        rec("chat", "route", target=",".join(data["domains"]), detail=data)
+    elif ev == "llm":
+        rec("llm", "completion", target=data.get("model", ""), duration_ms=int(data["sec"] * 1000), detail=data)
+    elif ev == "tool_call":
+        pending[data["id"]] = data
+    elif ev == "tool_result":
+        call = pending.pop(data["id"], {})
+        res, cut = store.clip(str(data.get("result", "")))
+        rec("tool", data.get("name", ""), target=data.get("name", ""), status="error" if data.get("error") else "ok",
+            duration_ms=int(data.get("sec", 0) * 1000),
+            detail={"args": call.get("args", {}), "result": res, "result_chars": len(str(data.get("result", ""))),
+                    "truncated": cut})
+    elif ev == "answer":
+        text, cut = store.clip(data["text"])
+        rec("chat", "answer", target=text[:100], detail={"text": text, "chars": len(data["text"]), "truncated": cut})
+    elif ev == "done":
+        rec("chat", "turn", duration_ms=int(data["sec"] * 1000), detail=data)
+    elif ev == "stopped":
+        rec("chat", "stopped", status="stopped", duration_ms=int(data["sec"] * 1000), detail=data)
+    elif ev == "error":
+        rec("chat", "error", status="error", target=data["message"][:100], detail=data)
 
 
 @app.post("/api/chat")
@@ -597,22 +1179,34 @@ async def chat(request: Request):
     if not S.available:
         return JSONResponse({"error": "No MCP server is running. Check the Configuration page "
                                       "(MCP servers tab) and restart the MCP."}, status_code=503)
-    if not S.turn_lock.acquire(blocking=False):
-        return JSONResponse({"error": "another request is in progress"}, status_code=409)
-    S.cancel.clear()
+    user = current_user()
+    try:
+        claim_chat(session, user)
+    except ChatForbidden:
+        return JSONResponse({"error": "this chat belongs to another user"}, status_code=403)
+    if session in S.turns:
+        return JSONResponse({"error": "this chat already has a request in progress"}, status_code=409)
+    if not S.turn_lock.enter():
+        return JSONResponse({"error": "the configuration is being changed, try again in a moment"}, status_code=409)
+    cancel = threading.Event()
+    S.turns[session] = (user, cancel)
+    meta = dict(CTX.get())
 
     q: "queue.Queue[tuple[str, dict] | None]" = queue.Queue()
+    pending: dict[str, dict] = {}
 
     def worker() -> None:
         def emit(ev: str, data: dict) -> None:
             if ev not in ("llm", "token"):  # transient events: not part of the saved history
                 S.events.setdefault(session, []).append((ev, data))
+            if ev != "token":
+                _audit_turn_event(meta, session, ev, data, pending)
             q.put((ev, data))
 
         try:
             ensure_loaded(session)
             emit("user", {"text": text})
-            run_turn_events(session, text, emit)
+            run_turn_events(session, text, emit, cancel)
         except Exception as exc:  # noqa: BLE001
             emit("error", {"message": f"{type(exc).__name__}: {exc}"})
         finally:
@@ -620,10 +1214,11 @@ async def chat(request: Request):
                 save_chat(session)
             except Exception as exc:  # noqa: BLE001
                 print(f"[warn] failed to save chat: {exc}", file=sys.stderr)
-            S.turn_lock.release()
+            S.turns.pop(session, None)
+            S.turn_lock.leave()
             q.put(None)
 
-    log(f"chat: request received (chat {session}, streaming={'on' if streaming_enabled() else 'off'})")
+    log(f"chat: request received (user {user or '-'}, chat {session}, streaming={'on' if streaming_enabled() else 'off'})")
     threading.Thread(target=worker, daemon=True).start()
 
     async def stream():
@@ -709,6 +1304,7 @@ def config_snapshot() -> dict:
                     "verify_ssl": pve["VERIFY_SSL"], "token_id": pve["TOKEN_ID"],
                     "password_set": bool(pve["PASSWORD"]), "token_secret_set": bool(pve["TOKEN_SECRET"])},
         "linux": {"image": os.getenv("UXMCP_MCP_DOCKER_IMAGE", "lordraw/linux-mcp:latest")},
+        "auth": auth_snapshot(),
         "settings": {"max_tool_rounds": agent.max_tool_rounds(),
                      "default_max_tool_rounds": agent.DEFAULT_MAX_TOOL_ROUNDS,
                      "allowed_origins": ", ".join(sorted(allowed_origins())),
@@ -755,9 +1351,13 @@ def apply_config(fn, restart: str | None = None, refresh_llm: bool = False):
             refresh_active_llm()
         if restart:
             restart_mcp(restart)
+            audit("config", "mcp.restart", target=restart, status="error" if S.mcp_errors.get(restart) else "ok",
+                  detail={"error": S.mcp_errors.get(restart, ""), "tools": len(S.registry.by_domain.get(restart, []))})
     except (cfg.ConfigError, ValueError, SystemExit) as exc:
+        audit("config", "rejected", status="error", target=restart or "", detail={"error": str(exc)})
         return JSONResponse({"error": str(exc)}, status_code=400)
     except OSError as exc:
+        audit("config", "write-failed", status="error", detail={"error": str(exc)})
         return JSONResponse({"error": f"failed to write .env: {exc}"}, status_code=500)
     finally:
         S.turn_lock.release()
@@ -1037,6 +1637,11 @@ def main() -> None:
         print("[warn] No MCP available: starting anyway so the configuration can be fixed from the GUI.",
               file=sys.stderr)
 
+    store.STORE.purge_sessions()
+    store.STORE.audit("system", "start", user="system", detail={
+        "version": VERSION, "provider": S.provider, "model": S.model, "mcp": S.available,
+        "mcp_errors": S.mcp_errors, "auth": auth_enabled()})
+    print(f"[*] Authentication: {'LDAP (' + directory.users_dn() + ')' if auth_enabled() else 'OFF (anyone who reaches the port has full access)'}")
     print(f"[*] GUI at http://{args.host}:{args.port}/")
     try:
         uvicorn.run(app, host=args.host, port=args.port, log_level="info" if args.debug else "warning")

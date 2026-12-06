@@ -1,7 +1,11 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
-import { ApiService, ChatEvent, ChatInfo, Status } from './api.service';
+import { ApiService, AuthConfig, ChatEvent, ChatInfo, Status, User } from './api.service';
 import { md } from './markdown';
 import { ConfigPage } from './config';
+import { LoginPage } from './login';
+import { ProfilePage } from './profile';
+import { UsersPage } from './users';
+import { AuditPage } from './audit';
 
 interface Item {
   kind: 'user' | 'bot' | 'err' | 'step' | 'meta';
@@ -26,7 +30,7 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random
 @Component({
   selector: 'app-root',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ConfigPage],
+  imports: [ConfigPage, LoginPage, ProfilePage, UsersPage, AuditPage],
   templateUrl: './app.html',
 })
 export class App {
@@ -42,7 +46,10 @@ export class App {
   draft = signal('');
   theme = signal<Theme>(this.loadTheme());
   themeLabel = computed(() => THEME_LABEL[this.theme()]);
-  view = signal<'chat' | 'config'>('chat');
+  view = signal<'chat' | 'config' | 'profile' | 'users' | 'audit'>('chat');
+  authCfg = signal<AuthConfig | null>(null);
+  user = signal<User | null>(null);   // null = not signed in (while authentication is on)
+  ready = signal(false);
   chats = signal<ChatInfo[]>([]);
   stopping = signal(false);
   serverSort = signal<'none' | 'asc' | 'desc'>('none');
@@ -91,8 +98,38 @@ export class App {
         this.onScroll();
       });
     });
+    effect(() => {   // the server dropped our session: back to the sign-in page
+      if (this.api.unauthorized()) { this.user.set(null); this.resetState(); }
+    });
+    this.init();
+  }
+
+  private async init() {
+    try {
+      const cfg = await this.api.authConfig();
+      this.authCfg.set(cfg);
+      if (!cfg.auth) { this.user.set({ username: 'local', display_name: 'Local user', email: '', service: false }); this.start(); }
+      else {
+        try { this.user.set((await this.api.me()).user); this.start(); } catch { this.user.set(null); }
+      }
+    } catch (e) { this.push({ kind: 'err', text: 'Cannot reach the server: ' + (e as Error).message }); }
+    this.ready.set(true);
+  }
+
+  private start() {
+    this.api.unauthorized.set(false);
     this.loadChats();
     this.refresh().catch(e => this.push({ kind: 'err', text: 'Status error: ' + e.message }));
+  }
+
+  private resetState() { this.items.set([]); this.chats.set([]); this.status.set(null); this.sid.set(uuid()); this.view.set('chat'); }
+
+  onSignedIn(u: User) { this.resetState(); this.user.set(u); this.start(); }
+
+  async logout() {
+    await this.api.logout().catch(() => undefined);
+    this.user.set(null);
+    this.resetState();
   }
 
   onScroll() {
@@ -172,7 +209,7 @@ export class App {
   async stop() {
     this.stopping.set(true);
     this.pending.set('⏹ stopping…');
-    await this.api.stop().catch(() => undefined);
+    await this.api.stop(this.sid()).catch(() => undefined);
   }
 
   cycleTheme() { this.theme.update(t => THEMES[(THEMES.indexOf(t) + 1) % THEMES.length]); }

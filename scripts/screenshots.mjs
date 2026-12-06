@@ -19,6 +19,12 @@ async function open(scheme, height = 860) {
   const ctx = await browser.newContext({ viewport: { width: 1360, height }, colorScheme: scheme, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   await page.goto(BASE);
+  await page.waitForSelector('.authcard, aside .badge');
+  if (await page.locator('.authcard').count()) {      // authentication is on in the demo: sign in as alice
+    await page.fill('#a-user', 'alice');
+    await page.fill('#a-pass', 'demo-password');
+    await page.click('button.primary');
+  }
   await page.waitForSelector('aside .badge');
   await page.waitForSelector('.chat');
   return page;
@@ -26,6 +32,21 @@ async function open(scheme, height = 860) {
 const shot = (page, name) => page.screenshot({ path: `${OUT}/${name}.png` });
 const openChat = async (page, text) => { await page.click(`.chat:has-text("${text}")`); await page.waitForSelector('.msg.bot'); };
 const configTab = async (page, label) => { await page.click(`.tab:has-text("${label}")`); await page.waitForTimeout(250); };
+
+// ── sign-in page (before anyone is signed in) ────────────────────────────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 760 }, colorScheme: 'dark', deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  await page.goto(BASE);
+  await page.waitForSelector('.authcard');
+  await shot(page, 'login');
+  await page.click('.tab:has-text("Create account")');
+  await page.fill('#a-user', 'diego');
+  await page.fill('#a-name', 'Diego Conti');
+  await page.fill('#a-mail', 'diego@example.com');
+  await shot(page, 'register');
+  await ctx.close();
+}
 
 // ── dark theme ───────────────────────────────────────────────────────────────
 {
@@ -54,6 +75,24 @@ const configTab = async (page, label) => { await page.click(`.tab:has-text("${la
     await configTab(page, label);
     await shot(page, file);
   }
+  await configTab(page, 'Authentication');
+  await shot(page, 'config-auth');
+
+  await page.click('.acct .who');
+  await page.waitForSelector('app-profile');
+  await shot(page, 'profile');
+
+  await page.click('button:has-text("Users")');
+  await page.waitForSelector('app-users tbody tr:has-text("bruno")');
+  await shot(page, 'users');
+
+  await page.click('button:has-text("Audit trail")');
+  await page.waitForSelector('.ev');
+  await page.fill('input[name=q]', 'snapshot');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(400);
+  await page.click('.ev >> nth=2 >> button');          // expand the tool call
+  await shot(page, 'audit');
   await page.close();
 }
 

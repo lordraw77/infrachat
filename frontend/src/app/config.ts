@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, effect, inject, output, signal } fr
 import { FormsModule } from '@angular/forms';
 import { ApiService, Config } from './api.service';
 
-type ConfigTab = 'mcp' | 'llm' | 'proxmox' | 'ssh' | 'general';
+type ConfigTab = 'mcp' | 'llm' | 'proxmox' | 'ssh' | 'general' | 'auth';
 const TAB_KEY = 'infrachat_config_tab';
 interface ProviderDraft { api_key: string; model: string; base_url: string }
 const emptyServer = () => ({ label: '', host: '', port: '22', user: '', password: '', sudo_password: '', key_path: '', vmid: '', tags: '' });
@@ -37,8 +37,11 @@ export class ConfigPage {
     { id: 'llm', label: 'LLM providers' },
     { id: 'proxmox', label: 'Proxmox' },
     { id: 'ssh', label: 'SSH servers' },
+    { id: 'auth', label: 'Authentication' },
   ];
   tab = signal<ConfigTab>(this.loadTab());
+  authForm = { enabled: true, url: '', base_dn: '', users_dn: '', bind_dn: '', bind_password: '', flavor: 'lldap', lldap_url: '',
+    registration: true, session_hours: '12' };
   settings = { max_tool_rounds: '', allowed_origins: '', streaming: true, router_heuristic: true,
     cache_enabled: true, cache_ttl: '', redis_url: '' };
 
@@ -72,6 +75,9 @@ export class ConfigPage {
     this.pve = { host: p.host, port: p.port, user: p.user, password: '', verify_ssl: p.verify_ssl,
       token_id: p.token_id, token_secret: '', image: p.image };
     this.linuxImage = c.linux.image;
+    const a = c.auth;
+    this.authForm = { enabled: a.enabled, url: a.url, base_dn: a.base_dn, users_dn: a.users_dn, bind_dn: a.bind_dn, bind_password: '',
+      flavor: a.flavor, lldap_url: a.lldap_url, registration: a.registration, session_hours: String(a.session_hours) };
     this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming,
       router_heuristic: c.settings.router_heuristic, cache_enabled: c.settings.cache.enabled,
       cache_ttl: String(c.settings.cache.ttl), redis_url: c.settings.cache.redis_url };
@@ -123,6 +129,18 @@ export class ConfigPage {
 
   saveLinuxImage() {
     this.run('Image saved, MCP restarted', () => this.api.cfg('PUT', '/linux', { image: this.linuxImage }));
+  }
+
+  saveAuth() {
+    const turningOff = this.cfg()?.auth.enabled && !this.authForm.enabled;
+    if (turningOff && !confirm('Turn authentication OFF? Anyone who can reach this page will be able to run commands on your servers.')) return;
+    this.run('Authentication settings saved', () => this.api.cfg('PUT', '/auth', { ...this.authForm, confirm_disable: !!turningOff }));
+  }
+
+  async testAuth() {
+    this.msg.set(null);
+    try { const r = await this.api.testAuth(); this.msg.set({ ok: true, text: `Directory reachable: ${r.users} user(s) under ${r.users_dn}` }); }
+    catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
   }
 
   clearCache() { this.run('Cache cleared', () => this.api.cfg('POST', '/cache/clear')); }

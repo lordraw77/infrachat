@@ -486,13 +486,16 @@ def router_heuristic_enabled() -> bool:
 
 
 def route_request(llm: OpenAI, model: str, text: str, available: list[str],
-                  context: Optional[list[str]] = None, recent_domains: Optional[list[str]] = None) -> list[str]:
+                  context: Optional[list[str]] = None, recent_domains: Optional[list[str]] = None,
+                  info: Optional[dict] = None) -> list[str]:
     if len(available) == 1:
+        if info is not None:
+            info["via"] = "single"
         return available
     if router_heuristic_enabled():
         hit = [d for d in _heuristic_route(text) if d in available]
         if hit:
-            log_route("heuristic", hit)
+            log_route("heuristic", hit, info)
             return hit
     key = cache.make_key("route", model, ",".join(available), text, "|".join(context or []))
     cached = cache.CACHE.get(key)
@@ -500,7 +503,7 @@ def route_request(llm: OpenAI, model: str, text: str, available: list[str],
         try:
             hit = [d for d in json.loads(cached) if d in available]
             if hit:
-                log_route("cache", hit)
+                log_route("cache", hit, info)
                 return hit
         except ValueError:
             pass
@@ -524,7 +527,7 @@ def route_request(llm: OpenAI, model: str, text: str, available: list[str],
             chosen = [d for d in json.loads(m.group(0)).get("domains", []) if d in available]
         if chosen:
             cache.CACHE.set(key, json.dumps(chosen))
-            log_route("model", chosen)
+            log_route("model", chosen, info)
     except Exception as exc:  # noqa: BLE001
         if DEBUG:
             print(f"  [router] LLM failed ({exc}), falling back to heuristics", file=sys.stderr)
@@ -537,7 +540,9 @@ def route_request(llm: OpenAI, model: str, text: str, available: list[str],
     return chosen or available
 
 
-def log_route(how: str, domains: list[str]) -> None:
+def log_route(how: str, domains: list[str], info: Optional[dict] = None) -> None:
+    if info is not None:
+        info["via"] = how
     print(f"{time.strftime('%H:%M:%S')} [infrachat] router: {domains} via {how}", flush=True)
 
 

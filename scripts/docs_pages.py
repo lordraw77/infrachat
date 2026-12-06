@@ -21,6 +21,8 @@ PAGES = [
     ("docs/getting-started.md", "Getting started", "Getting-Started", "getting-started.html"),
     ("docs/user-guide.md", "User guide", "User-Guide", "user-guide.html"),
     ("docs/configuration.md", "Configuration", "Configuration", "configuration.html"),
+    ("docs/authentication.md", "Authentication and users", "Authentication", "authentication.html"),
+    ("docs/audit.md", "Audit trail", "Audit-Trail", "audit.html"),
     ("docs/reverse-proxy.md", "Reverse proxy", "Reverse-Proxy", "reverse-proxy.html"),
     ("docs/security.md", "Security", "Security", "security.html"),
     ("docs/architecture.md", "Architecture and API", "Architecture", "architecture.html"),

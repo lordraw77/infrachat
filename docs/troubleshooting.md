@@ -48,6 +48,13 @@ A value that contains a `$` together with a `'` or a backslash cannot be stored 
 
 Stop abandons the wait immediately, but a tool that already started on a host (a long command, a backup) may keep running there. Check the host, or the Proxmox task list.
 
+## I cannot sign in
+
+- *wrong username or password*: usernames are lower case; five failures lock the address out for five minutes (the sign-in page says so).
+- *directory unavailable* or *rejected the service account*: InfraChat cannot reach the LDAP server, or `INFRACHAT_LDAP_BIND_PASSWORD` does not match the directory admin password. Check `docker compose logs lldap`, and see [If you are locked out](authentication.md#if-you-are-locked-out).
+- `docker compose up` stops with *set LLDAP_JWT_SECRET in .env*: add the three secrets of the [first start](authentication.md#first-start).
+- You are sent back to the sign-in page often: the session expired (12 hours without activity by default), or it was closed because the password changed.
+
 ## Reading the logs
 
 InfraChat prints timestamped diagnostic lines (`docker compose logs -f infrachat`):
