@@ -37,6 +37,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 ## Recently completed
 
 - **1.6.0:** configurable provider timeout; the session cookie slides with the session.
+- **1.6.1:** session length configured in minutes.
 - **1.5.0:** requests that keep running when you leave the page and resume on return; SSH servers list moved to the configuration.
 - **1.4.0:** multi-user with LDAP sign-in (bundled lldap), self-registration, user management and profile/password pages, per-user chats, concurrent chats, and a detailed append-only audit trail.
 - **1.3.0:** conversation navigation rail and a chat view that no longer jumps while you read.

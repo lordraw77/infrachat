@@ -130,7 +130,7 @@ All settings live in `.env` (see [.env.example](.env.example)) and can be edited
 | `NVIDIA_API_KEY`, `NVIDIA_MODEL` | NVIDIA cloud provider |
 | `INFRACHAT_PROVIDER` | Default provider: `ollama` or `nvidia` |
 | `INFRACHAT_LDAP_URL`, `INFRACHAT_LDAP_BIND_PASSWORD`, `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED` | Sign-in directory (bundled lldap) and its secrets |
-| `INFRACHAT_ALLOW_REGISTRATION`, `INFRACHAT_SESSION_HOURS`, `INFRACHAT_AUTH` | Self-registration, session length, `off` to disable sign-in |
+| `INFRACHAT_ALLOW_REGISTRATION`, `INFRACHAT_SESSION_MINUTES`, `INFRACHAT_AUTH` | Self-registration, session length, `off` to disable sign-in |
 | `INFRACHAT_MAX_TOOL_ROUNDS` | Max tool-call rounds per request before the agent is stopped (default `20`) |
 | `INFRACHAT_LLM_TIMEOUT` | Seconds to wait for the model provider (default `600`) |
 | `INFRACHAT_STREAMING` | `1` (default) streams the answer token by token, `0` disables it |

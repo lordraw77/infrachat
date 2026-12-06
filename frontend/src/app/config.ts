@@ -51,7 +51,7 @@ export class ConfigPage {
   ];
   tab = signal<ConfigTab>(this.loadTab());
   authForm = { enabled: true, url: '', base_dn: '', users_dn: '', bind_dn: '', bind_password: '', flavor: 'lldap', lldap_url: '',
-    registration: true, session_hours: '12' };
+    registration: true, session_minutes: '720' };
   settings = { max_tool_rounds: '', llm_timeout: '', allowed_origins: '', streaming: true, router_heuristic: true,
     cache_enabled: true, cache_ttl: '', redis_url: '' };
 
@@ -87,7 +87,7 @@ export class ConfigPage {
     this.linuxImage = c.linux.image;
     const a = c.auth;
     this.authForm = { enabled: a.enabled, url: a.url, base_dn: a.base_dn, users_dn: a.users_dn, bind_dn: a.bind_dn, bind_password: '',
-      flavor: a.flavor, lldap_url: a.lldap_url, registration: a.registration, session_hours: String(a.session_hours) };
+      flavor: a.flavor, lldap_url: a.lldap_url, registration: a.registration, session_minutes: String(a.session_minutes) };
     this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), llm_timeout: String(c.settings.llm_timeout), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming,
       router_heuristic: c.settings.router_heuristic, cache_enabled: c.settings.cache.enabled,
       cache_ttl: String(c.settings.cache.ttl), redis_url: c.settings.cache.redis_url };

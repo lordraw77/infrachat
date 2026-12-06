@@ -281,7 +281,7 @@ def test_session_cookie_slides_with_use(sv, auth, monkeypatch):
 def test_session_length_is_configurable(sv, auth):
     c = new_client(sv)
     register(c, "nina1")
-    assert c.put("/api/config/auth", json={"session_hours": "2"}).status_code == 200
+    assert c.put("/api/config/auth", json={"session_minutes": "120"}).status_code == 200
     assert sv.session_ttl() == 7200
-    assert c.put("/api/config/auth", json={"session_hours": "0"}).status_code == 400
-    assert c.get("/api/config").json()["auth"]["session_hours"] == 2
+    assert c.put("/api/config/auth", json={"session_minutes": "0"}).status_code == 400
+    assert c.get("/api/config").json()["auth"]["session_minutes"] == 120

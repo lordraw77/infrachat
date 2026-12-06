@@ -110,7 +110,7 @@ Defaults are in parentheses.
 | `INFRACHAT_MAX_TOOL_ROUNDS` | Tool-call rounds per request (`20`) |
 | `INFRACHAT_LDAP_URL`, `INFRACHAT_LDAP_BASE_DN`, `INFRACHAT_LDAP_USERS_DN`, `INFRACHAT_LDAP_BIND_DN`, `INFRACHAT_LDAP_BIND_PASSWORD`, `INFRACHAT_LDAP_FLAVOR`, `INFRACHAT_LLDAP_URL` | Directory used for sign-in, see [Authentication](authentication.md) |
 | `INFRACHAT_AUTH` | `off` turns sign-in off even when an LDAP URL is set |
-| `INFRACHAT_ALLOW_REGISTRATION`, `INFRACHAT_SESSION_HOURS` | Self-registration (`1`/`0`) and session length (`12`) |
+| `INFRACHAT_ALLOW_REGISTRATION`, `INFRACHAT_SESSION_MINUTES` | Self-registration (`1`/`0`) and session length in minutes (`720`) |
 | `INFRACHAT_TRUST_PROXY`, `INFRACHAT_COOKIE_SECURE` | Use `X-Forwarded-For/Proto` from a reverse proxy; always mark the cookie `Secure` |
 | `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED` | Secrets of the bundled lldap server |
 | `INFRACHAT_LLM_TIMEOUT` | Provider timeout in seconds (`600`) |

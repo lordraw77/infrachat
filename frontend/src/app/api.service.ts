@@ -47,7 +47,7 @@ export interface UserRow extends User { created: string; you: boolean; online: b
 export interface AuthConfig { auth: boolean; registration: boolean; version: string }
 export interface AuthSettings {
   enabled: boolean; url: string; base_dn: string; users_dn: string; bind_dn: string; bind_password_set: boolean;
-  flavor: 'lldap' | 'generic'; lldap_url: string; registration: boolean; session_hours: number;
+  flavor: 'lldap' | 'generic'; lldap_url: string; registration: boolean; session_minutes: number;
 }
 export interface AuditItem {
   id: number; ts: number; user: string; ip: string; ua: string; session: string; chat: string; category: string;

@@ -201,8 +201,11 @@ def auth_enabled() -> bool:
 
 
 def session_ttl() -> float:
-    raw = os.getenv("INFRACHAT_SESSION_HOURS", "")
-    return (int(raw) if raw.isdigit() and int(raw) > 0 else 12) * 3600.0
+    raw = os.getenv("INFRACHAT_SESSION_MINUTES", "")
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw) * 60.0
+    legacy = os.getenv("INFRACHAT_SESSION_HOURS", "")      # pre-1.6.1 name, kept so existing .env files still work
+    return (int(legacy) if legacy.isdigit() and int(legacy) > 0 else 12) * 3600.0
 
 
 def registration_allowed() -> bool:
@@ -999,7 +1002,7 @@ def auth_snapshot() -> dict:
             "bind_password_set": bool(os.getenv("INFRACHAT_LDAP_BIND_PASSWORD")), "flavor": directory.flavor(),
             "lldap_url": os.getenv("INFRACHAT_LLDAP_URL", "http://lldap:17170"),
             "registration": registration_allowed(),
-            "session_hours": int(session_ttl() // 3600)}
+            "session_minutes": int(session_ttl() // 60)}
 
 
 @app.put("/api/config/auth")
@@ -1010,7 +1013,7 @@ async def put_auth(request: Request):
 
     def fn():
         names = [*AUTH_ENV.values(), "INFRACHAT_LDAP_BIND_PASSWORD", "INFRACHAT_ALLOW_REGISTRATION",
-                 "INFRACHAT_SESSION_HOURS", "INFRACHAT_AUTH"]
+                 "INFRACHAT_SESSION_MINUTES", "INFRACHAT_SESSION_HOURS", "INFRACHAT_AUTH"]
         previous = {k: (os.getenv(k) or None) for k in names}
         upd: dict[str, str | None] = {}
         for key, env in AUTH_ENV.items():
@@ -1025,11 +1028,12 @@ async def put_auth(request: Request):
             upd["INFRACHAT_LDAP_BIND_PASSWORD"] = str(b["bind_password"])
         if "registration" in b:
             upd["INFRACHAT_ALLOW_REGISTRATION"] = "1" if b["registration"] else "0"
-        if "session_hours" in b:
-            raw = str(b["session_hours"]).strip()
-            if raw and (not raw.isdigit() or not 1 <= int(raw) <= 24 * 90):
-                raise cfg.ConfigError("session length must be a number of hours between 1 and 2160")
-            upd["INFRACHAT_SESSION_HOURS"] = str(int(raw)) if raw else None
+        if "session_minutes" in b:
+            raw = str(b["session_minutes"]).strip()
+            if raw and (not raw.isdigit() or not 1 <= int(raw) <= 60 * 24 * 90):
+                raise cfg.ConfigError("session length must be a number of minutes between 1 and 129600")
+            upd["INFRACHAT_SESSION_MINUTES"] = str(int(raw)) if raw else None
+            upd["INFRACHAT_SESSION_HOURS"] = None
         if "enabled" in b:
             upd["INFRACHAT_AUTH"] = None if b["enabled"] else "off"
         if upd.get("INFRACHAT_AUTH") == "off" and auth_enabled() and not b.get("confirm_disable"):

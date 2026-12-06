@@ -2,6 +2,11 @@
 
 All notable changes to InfraChat are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
 
+## [1.6.1] - 2026-12-06
+
+### Changed
+- The session length is now set in **minutes** (*Configuration > Authentication*, `INFRACHAT_SESSION_MINUTES`, default 720, range 1 to 129600). `INFRACHAT_SESSION_HOURS` from 1.6.0 is still honoured when the new variable is not set.
+
 ## [1.6.0] - 2026-12-06
 
 ### Added

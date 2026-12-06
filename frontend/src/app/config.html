@@ -260,9 +260,9 @@
         <p class="meta">Shows "Create account" on the sign-in page. Close it once everybody has an account.</p>
       </div>
       <div class="field">
-        <label for="a-hrs">Session length (hours)</label>
-        <input id="a-hrs" type="number" min="1" class="short" [(ngModel)]="authForm.session_hours">
-        <p class="meta">A session stays open while it is used; this is how long it survives without activity.</p>
+        <label for="a-hrs">Session length (minutes)</label>
+        <input id="a-hrs" type="number" min="1" class="short" [(ngModel)]="authForm.session_minutes">
+        <p class="meta">A session stays open while it is used; this is how long it survives without activity (default 720 = 12 hours).</p>
       </div>
       <div class="row">
         <button type="button" class="primary" [disabled]="busy()" (click)="saveAuth()">Save</button>
