@@ -11,9 +11,9 @@
   <a href="https://lordraw77.github.io/infrachat/"><img src="https://img.shields.io/badge/docs-site-00ff66" alt="Documentation"></a>
 </p>
 
-InfraChat is a web UI (Angular + FastAPI) in front of an LLM agent that talks to your **Proxmox** cluster and your **Linux servers over SSH** through [MCP](https://modelcontextprotocol.io) servers. For each request, a router decides which MCP domain is needed (Proxmox, Linux, or both) and exposes only those tools to the model.
+![InfraChat demo: a request routed to Proxmox and Linux, live tool calls, the answer, the audit trail and the configuration page](docs/assets/demo.gif)
 
-![InfraChat](docs/assets/screenshots/chat.png)
+InfraChat is a web UI (Angular + FastAPI) in front of an LLM agent that talks to your **Proxmox** cluster and your **Linux servers over SSH** through [MCP](https://modelcontextprotocol.io) servers. For each request, a router decides which MCP domain is needed (Proxmox, Linux, or both) and exposes only those tools to the model.
 
 📖 **Documentation:** <https://lordraw77.github.io/infrachat/> · also available as the [GitHub wiki](https://github.com/lordraw77/infrachat/wiki)
 

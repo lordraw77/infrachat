@@ -4,7 +4,7 @@
 
 **Manage your infrastructure by chatting with it.** InfraChat is a web UI (Angular + FastAPI) in front of an LLM agent that talks to your **Proxmox** cluster and to your **Linux servers over SSH** through [MCP](https://modelcontextprotocol.io) servers.
 
-![InfraChat chat view](assets/screenshots/chat.png)
+![InfraChat demo: a request routed to Proxmox and Linux, live tool calls, the answer, the audit trail and the configuration page](assets/demo.gif)
 
 You ask in plain language ("which VMs are stopped?", "check the disk of docker-01 and list its containers", "snapshot VM 105 before the upgrade"). InfraChat picks the right tools, runs them, and shows both the answer and every tool call it made.
 
