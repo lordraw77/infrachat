@@ -20,7 +20,7 @@
 - Cap on tool-call rounds, automatic restart of crashed MCP servers
 - **Multi-user** with LDAP sign-in (bundled light LDAP server), self-registration, user management and profile/password pages
 - A central, append-only **audit trail** of every sign-in, message, model call, tool call and configuration change
-- Light and dark themes, private chat history per user
+- Light and dark themes, private chat history per user with search, copy answer / chat as markdown
 
 ## Supported architectures
 

@@ -2,6 +2,12 @@
 
 All notable changes to InfraChat are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
 
+## [1.7.0] - 2026-12-07
+
+### Added
+- **Search in the chat history**: a box above the list filters your conversations by title, questions and answers, showing a snippet of the match (`GET /api/chats?q=`).
+- **Copy answer** and **copy chat** buttons on every answer, copying that answer or the whole conversation as markdown.
+
 ## [1.6.1] - 2026-12-06
 
 ### Changed

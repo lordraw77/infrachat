@@ -68,14 +68,16 @@
 
   <section>
     <h2>Chat history</h2>
+    <input type="search" class="hsearch" placeholder="Search in conversations…" aria-label="Search in conversations"
+           [value]="query()" (input)="search($any($event.target).value)">
     <div class="chats">
       @for (c of chats(); track c.id) {
         <div class="chat" [class.active]="c.id === sid()" (click)="view.set('chat'); openChat(c.id)" [title]="c.title">
           @if (isRunning(c)) { <span class="runmark" title="Running" aria-label="Running">●</span> }
-          <span class="t">{{ c.title }}</span>
+          <span class="t">{{ c.title }}@if (c.snippet) { <small class="snip">{{ c.snippet }}</small> }</span>
           <button type="button" class="mini" title="Delete" (click)="removeChat(c.id, $event)">✕</button>
         </div>
-      } @empty { <div class="meta">no saved chats</div> }
+      } @empty { <div class="meta">{{ query() ? 'no conversation matches' : 'no saved chats' }}</div> }
     </div>
   </section>
 </aside>
@@ -95,7 +97,11 @@
     @for (i of items(); track $index) {
       @switch (i.kind) {
         @case ('user') { <div class="msg user" [attr.data-i]="$index">{{ i.text }}</div> }
-        @case ('bot') { <div class="msg bot" [attr.data-i]="$index" [innerHTML]="i.html"></div> }
+        @case ('bot') { <div class="msg bot" [attr.data-i]="$index"><div [innerHTML]="i.html"></div>
+          <div class="copies">
+            <button type="button" class="copy" (click)="copyAnswer(i, $index)" title="Copy this answer as markdown">{{ copied() === 'a' + $index ? '✓ copied' : '⧉ copy answer' }}</button>
+            <button type="button" class="copy" (click)="copyChat()" title="Copy the whole conversation as markdown">{{ copied() === 'chat' ? '✓ copied' : '⧉ copy chat' }}</button>
+          </div></div> }
         @case ('err') { <div class="msg bot err" [attr.data-i]="$index">{{ i.text }}</div> }
         @case ('meta') { <div class="meta">{{ i.text }}</div> }
         @case ('step') {

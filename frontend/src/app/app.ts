@@ -9,7 +9,7 @@ import { AuditPage } from './audit';
 
 interface Item {
   kind: 'user' | 'bot' | 'err' | 'step' | 'meta';
-  text?: string;
+  text?: string;   // user/err text, or the markdown source of an answer
   html?: string;
   // step
   id?: string;
@@ -68,6 +68,9 @@ export class App {
   user = signal<User | null>(null);   // null = not signed in (while authentication is on)
   ready = signal(false);
   chats = signal<ChatInfo[]>([]);
+  query = signal('');
+  copied = signal('');   // which button was just used: 'chat' or the index of an answer
+  private searchTimer?: ReturnType<typeof setTimeout>;
   mcp = computed(() => {
     const s = this.status();
     return s ? Object.keys(s.mcp).map(d => ({ name: d, count: s.mcp[d], tools: s.tools[d] })) : [];
@@ -190,7 +193,40 @@ export class App {
 
   onConfigChanged() { this.refresh().catch(() => undefined); }
 
-  async loadChats() { this.chats.set(await this.api.chats().catch(() => [])); }
+  async loadChats() {
+    const q = this.query();
+    const list = await this.api.chats(q).catch(() => []);
+    if (q === this.query()) this.chats.set(list);   // ignore the answer to a query that has been replaced
+  }
+  search(q: string) {
+    this.query.set(q);
+    clearTimeout(this.searchTimer);
+    this.searchTimer = setTimeout(() => this.loadChats(), 250);
+  }
+
+  /** The whole conversation as markdown (questions, tool calls, answers). */
+  chatMarkdown(): string {
+    const out: string[] = [];
+    for (const i of this.items()) {
+      if (i.kind === 'user') out.push('## You\n\n' + (i.text ?? ''));
+      else if (i.kind === 'bot') out.push('## Assistant\n\n' + (i.text ?? ''));
+      else if (i.kind === 'err') out.push('> Error: ' + (i.text ?? ''));
+      else if (i.kind === 'step') out.push(`> Tool call: \`${i.name}\`\n\n\`\`\`json\n${i.args ?? ''}\n\`\`\``);
+    }
+    return out.join('\n\n') + '\n';
+  }
+  copyChat() { return this.copy(this.chatMarkdown(), 'chat'); }
+  copyAnswer(i: Item, idx: number) { return this.copy((i.text ?? '') + '\n', 'a' + idx); }
+  private async copy(text: string, mark: string) {
+    try { await navigator.clipboard.writeText(text); }
+    catch {   // clipboard API needs https or localhost; fall back to a temporary textarea
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    }
+    this.copied.set(mark);
+    setTimeout(() => { if (this.copied() === mark) this.copied.set(''); }, 1500);
+  }
   isRunning(c: ChatInfo) { return !!(c.running || this.states.get(c.id)?.busy()); }
 
   async openChat(id: string) {
@@ -314,7 +350,7 @@ export class App {
         break;
       case 'answer':
         console.debug(`[infrachat] answer at +${((performance.now() - st.t0) / 1000).toFixed(1)}s`);
-        st.live.set(''); st.push({ kind: 'bot', html: md(e.data.text || '(empty response)') }); break;
+        st.live.set(''); st.push({ kind: 'bot', text: e.data.text || '(empty response)', html: md(e.data.text || '(empty response)') }); break;
       case 'done': st.push({ kind: 'meta', text: `⏱ ${e.data.sec}s · tokens: ${e.data.in} in, ${e.data.out} out` }); break;
       case 'error': st.live.set(''); st.push({ kind: 'err', text: e.data.message }); break;
     }

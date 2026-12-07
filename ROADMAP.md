@@ -20,14 +20,14 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 | --- | --- | --- | --- | --- |
 | P1 | Unbounded conversation history | P1 | M | Every round re-sends the whole history, including tool results of up to 20,000 characters each, so long chats overflow the context window and get slow and expensive. Trim or summarize old tool results, cap by estimated tokens, and keep the newest rounds intact. |
 | P3 | Tool calls run sequentially | P2 | S | The MCP client supports concurrent requests by id. Run the independent tool calls of one round in parallel (keep the order of the results). |
-| P4 | Chat list parses every file | P2 | M | `/api/chats` reads and parses the full JSON (history and events) of every chat on each call. Keep a small index with id, title and updated time, and update it in `save_chat`. `save_chat` also rewrites the whole file each turn; consider append-only storage. |
+| P4 | Chat list parses every file | P2 | M | `/api/chats` reads and parses the full JSON (history and events) of every chat on each call, and the new search does it for the text of every chat. Keep a small index with id, title and updated time, and update it in `save_chat`. `save_chat` also rewrites the whole file each turn; consider append-only storage. |
 | P6 | Context-size awareness per model | P3 | M | Read the context window of the selected model (Ollama `show`, provider metadata) and use it for the trimming in P1. |
 
 ## Missing features
 
 | # | Item | Priority | Effort | Details |
 | --- | --- | --- | --- | --- |
-| F2 | Chat management | P2 | S | Rename, export (Markdown / JSON), search across chats, pin. The title is currently just the first line of the first message. |
+| F2 | Chat management | P2 | S | Rename, export to a file (JSON), pin. The title is currently just the first line of the first message. Search and copy as markdown are done (1.7.0). |
 | F4 | Reproducible builds | P2 | S | `package-lock.json` is now committed. Still to do: pin versions in `requirements.txt` (currently only `>=`) and pin the base images. |
 | F5 | Structured logging | P2 | S | JSON logs with request and session ids, log level from Configuration. |
 | F6 | Per-server permissions | P3 | M | Mark SSH servers read-only, or allow only a list of tools per server, enforced by the server rather than by the prompt. |
@@ -36,8 +36,9 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
-- **1.6.0:** configurable provider timeout; the session cookie slides with the session.
+- **1.7.0:** search in the chat history; copy an answer or the whole chat as markdown.
 - **1.6.1:** session length configured in minutes.
+- **1.6.0:** configurable provider timeout; the session cookie slides with the session.
 - **1.5.0:** requests that keep running when you leave the page and resume on return; SSH servers list moved to the configuration.
 - **1.4.0:** multi-user with LDAP sign-in (bundled lldap), self-registration, user management and profile/password pages, per-user chats, concurrent chats, and a detailed append-only audit trail.
 - **1.3.0:** conversation navigation rail and a chat view that no longer jumps while you read.

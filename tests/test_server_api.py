@@ -137,3 +137,16 @@ def test_timeout_reaches_the_model_calls(sv, agent, monkeypatch):
     sv.S.llm, sv.S.model, sv.S.available = fake_llm(create), "m", ["proxmox"]
     sv.run_turn_events("t", "hello", lambda e, d: None)
     assert seen == [123.0]
+
+
+def test_chat_history_search(client, sv):
+    sv.S.events["aaaa1111"] = [("user", {"text": "Which VMs are stopped?"}), ("answer", {"text": "Only vm-104 is stopped on pve2."})]
+    sv.S.events["bbbb2222"] = [("user", {"text": "Check disk usage"}), ("answer", {"text": "All fine."})]
+    sv.save_chat("aaaa1111")
+    sv.save_chat("bbbb2222")
+    ids = lambda q: {c["id"] for c in client.get("/api/chats", params={"q": q}).json()}
+    assert ids("") >= {"aaaa1111", "bbbb2222"}
+    assert ids("DISK") == {"bbbb2222"}                 # title, case-insensitive
+    hits = client.get("/api/chats", params={"q": "pve2"}).json()   # only in an answer
+    assert [c["id"] for c in hits] == ["aaaa1111"] and "pve2" in hits[0]["snippet"]
+    assert ids("nothing like this") == set()

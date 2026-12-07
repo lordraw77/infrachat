@@ -56,6 +56,12 @@ const configTab = async (page, label) => { await page.click(`.tab:has-text("${la
   await page.waitForTimeout(200);
   await shot(page, 'chat');
 
+  await page.fill('input.hsearch', 'grafana');          // search in the history
+  await page.waitForSelector('.chat .snip');
+  await shot(page, 'history-search');
+  await page.fill('input.hsearch', '');
+  await page.waitForTimeout(500);
+
   await openChat(page, 'Check disk usage');
   await shot(page, 'chat-tools');
 

@@ -1118,8 +1118,25 @@ def _owned(d: dict, user: str) -> bool:
 
 
 @app.get("/api/chats")
-async def list_chats() -> list[dict]:
+async def list_chats(q: str = "") -> list[dict]:
+    """The caller's chats, newest first. With `q`, only the ones whose title, questions or answers contain it
+    (case-insensitive); each hit carries a short `snippet` around the first match in the conversation text."""
     user = current_user()
+    needle = q.strip().lower()[:200]
+
+    def find(title: str, events) -> str | None:
+        if not needle:
+            return ""
+        if needle in title.lower():
+            return ""
+        for ev, d in events:
+            if ev in ("user", "answer") and isinstance(d, dict):
+                text = str(d.get("text", ""))
+                at = text.lower().find(needle)
+                if at >= 0:
+                    a = max(0, at - 30)
+                    return ("…" if a else "") + text[a:at + len(needle) + 60].replace("\n", " ")
+        return None
 
     def scan() -> list[dict]:
         out = []
@@ -1127,13 +1144,19 @@ async def list_chats() -> list[dict]:
             try:
                 d = json.loads(f.read_text(encoding="utf-8"))
                 if _owned(d, user):
-                    out.append({"id": d["id"], "title": d["title"], "updated": d["updated"], "running": d["id"] in S.turns})
+                    hit = find(d["title"], d.get("events", []))
+                    if hit is not None:
+                        out.append({"id": d["id"], "title": d["title"], "updated": d["updated"],
+                                    "running": d["id"] in S.turns, **({"snippet": hit} if hit else {})})
             except (OSError, ValueError, KeyError):
                 continue
         listed = {c["id"] for c in out}
         for sid, t in list(S.turns.items()):   # a first request is not on disk until it ends
             if sid not in listed and (not auth_enabled() or t.user == user):
-                first = next((d["text"] for ev, d in list(S.events.get(sid, [])) if ev == "user"), "New chat")
+                evs = list(S.events.get(sid, []))
+                first = next((d["text"] for ev, d in evs if ev == "user"), "New chat")
+                if find(first, evs) is None:
+                    continue
                 out.append({"id": sid, "title": first.strip().replace("\n", " ")[:80], "updated": t.started, "running": True})
         return sorted(out, key=lambda c: c["updated"], reverse=True)
     return await asyncio.to_thread(scan)

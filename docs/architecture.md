@@ -68,7 +68,7 @@ All routes are under `/api`. Write requests need a matching `Origin` (see [Rever
 | `GET`/`POST /users`, `PUT`/`DELETE /users/{name}`, `POST /users/{name}/password` | User management |
 | `GET /audit`, `GET /audit/facets`, `GET /audit/export` | Audit trail (filters: `q user category action status chat ip since until`) |
 | `PUT /config/auth`, `POST /config/auth/test` | Directory settings |
-| `GET /chats`, `GET /chats/{id}`, `DELETE /chats/{id}` | Chat history (running chats are flagged `running`) |
+| `GET /chats`, `GET /chats/{id}`, `DELETE /chats/{id}` | Chat history (running chats are flagged `running`). `GET /chats?q=text` keeps the chats whose title, questions or answers contain `text` (case-insensitive) and adds a `snippet` around the match |
 | `GET /chats/{id}/attach` | Re-join a running request: a `snapshot` event with what already happened, then the live events |
 | `GET /config` | Full configuration (secrets masked) |
 | `PUT /config/ollama`, `PUT /config/proxmox`, `PUT /config/linux`, `PUT /config/settings` | Update a section |

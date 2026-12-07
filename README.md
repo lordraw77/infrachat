@@ -26,7 +26,7 @@ InfraChat is a web UI (Angular + FastAPI) in front of an LLM agent that talks to
 - Cap on tool-call rounds per request; crashed MCP servers are detected and restarted automatically
 - **Multi-user**: LDAP sign-in (a light LDAP server, lldap, is part of the compose file; any LDAP server works), self-registration from the portal, a user-management page, profile and password change. No internal permissions: if you can sign in you can do everything
 - A central, append-only **audit trail** (who signed in, what was asked, every model and tool call with arguments and result, every configuration change), searchable and exportable
-- Per-user chat history, light/dark themes, works behind a reverse proxy
+- Per-user chat history with search, copy of an answer or of the whole chat as markdown, light/dark themes, works behind a reverse proxy
 - Multi-architecture Docker image (`linux/amd64`, `linux/arm64`)
 
 ## Architecture

@@ -174,3 +174,9 @@ app-login{display:flex;flex:1;min-width:0}
 .auditbar select{width:auto;max-width:200px}
 .auditbar .grow{min-width:220px}
 .runmark{color:var(--acc);font-size:10px;animation:blink 1s steps(2,start) infinite;flex:none}
+.hsearch{width:100%;box-sizing:border-box;margin-bottom:6px;font:inherit;font-size:13px;color:var(--fg);padding:5px 8px;background:var(--bg);border:1px solid var(--bd);border-radius:2px;caret-color:var(--acc)}
+.hsearch:focus{outline:0;border-color:var(--acc)}
+.chat .snip{display:block;color:var(--mut);font-size:11px;overflow:hidden;text-overflow:ellipsis}
+.msg.bot .copies{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
+.msg.bot .copy{margin:0;padding:1px 8px;font-size:11px;background:none;color:var(--mut);border:1px solid var(--bd);cursor:pointer}
+.msg.bot .copy:hover{color:var(--acc);border-color:var(--acc)}

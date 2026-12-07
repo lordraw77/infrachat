@@ -8,13 +8,17 @@ The **left sidebar** shows the current setup and your chats:
 
 | Area | What it does |
 | --- | --- |
-| **Logo and version** | The running version (`v1.4.0`) and the theme button (`auto`, `light`, `dark`). |
+| **Logo and version** | The running version (for example `v1.7.0`) and the theme button (`auto`, `light`, `dark`). |
 | **Badge** | `local only` when the model runs on a local or private-network host, `cloud (provider)` otherwise. |
 | **Provider** and **Model** | Switch the LLM provider and model. Changing the provider starts a new chat. |
 | **Active MCPs** | The tool servers that are running and how many tools each exposes. Expand one to see the tool names. |
 | **Account** | Your name; click it for your profile and password, the power button signs you out. See [Authentication and users](authentication.md). |
 | **New conversation** / **Configuration** / **Audit trail** / **Users** | Start a fresh chat, open the [configuration pages](configuration.md), the [audit trail](audit.md) or the [user list](authentication.md#using-it). |
-| **Chat history** | Your chats are saved, and are private to you. Click to reopen one, `x` to delete it. |
+| **Chat history** | Your chats are saved, and are private to you. Click to reopen one, `x` to delete it. The box above the list searches titles, your questions and the answers (case-insensitive); matching chats show the text around the hit. |
+
+Searching for a word that only appears in an answer:
+
+![Searching the chat history](assets/screenshots/history-search.png)
 
 ## Asking for things
 
@@ -67,3 +71,7 @@ Each person signs in with their own account and has their own chats; several peo
 - Ask for **confirmation of destructive actions** in your wording ("show me what you would delete first"). The model is told to ask before destructive operations, but this is an instruction, not a hard guard.
 - Prefer a **least-privilege** Proxmox token and SSH users. See [Security](security.md).
 - Small local models can mis-handle tool calls. If answers look wrong, try a larger model or turn streaming off (see [Troubleshooting](troubleshooting.md)).
+
+## Copy a conversation as markdown
+
+Every answer has two buttons: **copy answer** puts that answer on the clipboard as markdown, **copy chat** puts the whole conversation (questions, tool calls and answers) there, ready to paste into a ticket or a document.

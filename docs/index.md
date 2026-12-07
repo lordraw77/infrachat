@@ -16,7 +16,7 @@ You ask in plain language ("which VMs are stopped?", "check the disk of docker-0
 - **A smart router** that exposes only the tools a request needs (Proxmox, Linux, or both), keeping prompts small.
 - **Everything configurable from the GUI**: providers, Proxmox credentials, SSH servers, limits. Changes are written to `.env`.
 - **Safety nets**: a cap on tool-call rounds per request, automatic restart of crashed MCP servers, a CSRF / DNS-rebinding guard.
-- **Light and dark themes**, chat history, multi-architecture Docker image (`amd64`, `arm64`).
+- **Light and dark themes**, chat history with search, copy as markdown, multi-architecture Docker image (`amd64`, `arm64`).
 
 ## How it works
 

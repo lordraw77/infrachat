@@ -57,7 +57,7 @@ export interface AuditFilters {
   q?: string; user?: string; category?: string; action?: string; status?: string; chat?: string; since?: string; until?: string;
 }
 
-export interface ChatInfo { id: string; title: string; updated: number; running?: boolean }
+export interface ChatInfo { id: string; title: string; updated: number; running?: boolean; snippet?: string }
 
 export type ChatEvent =
   | { ev: 'snapshot'; data: { events: [string, unknown][]; live: string } }
@@ -143,7 +143,7 @@ export class ApiService {
   setProvider = (provider: string) => this.post<{ provider: string; model: string }>('/api/provider', { provider });
   setModel = (model: string) => this.post<{ model: string }>('/api/model', { model });
   stop = (session: string) => this.post<{ ok: boolean }>('/api/stop', { session });
-  chats = () => this.json<ChatInfo[]>('/api/chats');
+  chats = (q = '') => this.json<ChatInfo[]>('/api/chats' + (q.trim() ? '?q=' + encodeURIComponent(q.trim()) : ''));
   getChat = (id: string) =>
     this.json<{ id: string; title: string; events: [string, unknown][]; running: boolean; live: string }>('/api/chats/' + id);
   deleteChat = (id: string) => this.json<{ ok: boolean }>('/api/chats/' + id, { method: 'DELETE' });
