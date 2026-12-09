@@ -2,6 +2,12 @@
 
 All notable changes to InfraChat are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Demo GIF** at the top of the README and of the documentation site: a combined Proxmox + Linux request, routing, live tool calls, the streamed answer, the audit trail and the configuration page.
+- `scripts/record_demo.mjs` and `scripts/make_gif.py` to record it again against a live instance, blurring hosts, IPs, tool results and LLM account details (see `docs/demo-recording.md`).
+
 ## [1.7.0] - 2026-12-07
 
 ### Added

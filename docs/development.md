@@ -43,6 +43,13 @@ NODE_PATH=$(npm root -g) node scripts/screenshots.mjs     # needs Playwright + C
 kill %1
 ```
 
+## Demo GIF
+
+`docs/assets/demo.gif`, at the top of the README and of the site, is recorded against a **live** instance with
+`scripts/record_demo.mjs` (Playwright) and assembled with `scripts/make_gif.py` (Pillow). Hosts, IPs, tool results and
+LLM account details are blurred while recording. See [demo-recording.md](https://github.com/lordraw77/infrachat/blob/main/docs/demo-recording.md)
+for the commands, the options and the checks to do before publishing.
+
 ## Documentation, site and wiki
 
 The pages in `docs/` are the single source:
