@@ -190,3 +190,17 @@ def test_attachment_and_chunk_settings(sv, monkeypatch):
     assert c.put("/api/config/settings", json={"attach_chars": "10"}).status_code == 400
     st = c.put("/api/config/settings", json={"attach_chars": "", "memory_chunk": ""}).json()["settings"]
     assert st["attach"]["chars_now"] == 8000 and st["memory"]["chunk_now"] == 8000   # Ollama defaults
+
+
+def test_a_slow_image_model_is_reported_as_such(att):
+    class APITimeoutError(Exception):
+        pass
+
+    def create(**kw):
+        raise APITimeoutError("Request timed out.")
+
+    events = []
+    atts = att.parse([{"name": "x.png", "type": "image/png", "data": b64(PNG)}])
+    att.process(atts, "look", char_limit=8000, vision=lambda: (llm(create), "m"), timeout=30,
+                extra=dict, emit=lambda e, d: events.append((e, d)))
+    assert "did not answer within the provider timeout" in events[0][1]["error"]

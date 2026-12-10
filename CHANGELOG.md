@@ -4,6 +4,9 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Fixed
+- An image model that does not answer in time is reported as too slow (with a hint to pick a faster or cloud one), instead of suggesting that it cannot read images.
+
 ## [1.10.0] - 2026-12-10
 
 ### Added

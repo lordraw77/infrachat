@@ -256,7 +256,11 @@ def process(atts: list[Attachment], question: str, *, char_limit: int,
         except Exception as exc:  # noqa: BLE001 - tell the model and the user, go on with the rest
             msg = str(exc) if isinstance(exc, AttachmentError) else f"{type(exc).__name__}: {exc}"
             if a.kind == "image" and not isinstance(exc, AttachmentError):
-                msg += " (choose a model that can read images in Configuration › Models › Images)"
+                if "timeout" in type(exc).__name__.lower() or "timed out" in str(exc).lower():
+                    msg = ("the image model did not answer within the provider timeout (vision models are slow on "
+                           "CPU: choose a faster or cloud one in Configuration › Models › Images)")
+                else:
+                    msg += " (check that the model can read images: Configuration › Models › Images)"
             content, note = f"(the file could not be read: {msg})", "not readable"
             ev["error"] = msg[:500]
         ev["sec"] = round(time.perf_counter() - t0, 2)
