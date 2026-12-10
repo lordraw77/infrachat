@@ -14,6 +14,7 @@ InfraChat keeps one **central, append-only history** of everything that happens:
 | `llm` | `completion` | provider, model, round, prompt/completion tokens, duration, number of tool calls |
 | `tool` | one entry per tool name | **arguments**, the **result** (up to 4000 characters), success or error, duration |
 | `config` | `change`, `provider`, `model`, `mcp.restart`, `rejected` | every `.env` variable that changed, with old and new value |
+| `memory` | `fact.add`, `fact.edit`, `fact.delete`, `entity.edit`, `entity.delete`, `rescan` | the fact (the value only for shared facts) |
 | `audit` | `export` | which filters were exported |
 | `system` | `start` | version, provider, model, MCPs, whether authentication is on |
 

@@ -182,3 +182,19 @@ app-login{display:flex;flex:1;min-width:0}
 .msg.bot .copies{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
 .msg.bot .copy{margin:0;padding:1px 8px;font-size:11px;background:none;color:var(--mut);border:1px solid var(--bd);cursor:pointer}
 .msg.bot .copy:hover{color:var(--acc);border-color:var(--acc)}
+
+/* memory */
+.memform{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+.memform input,.memform select{font:inherit;color:var(--fg);padding:6px 8px;background:var(--bg);border:1px solid var(--bd);border-radius:2px;min-width:0;flex:1 1 160px}
+.memform .wide{flex:2 1 320px}
+.ment .row b{font-size:15px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;vertical-align:middle}
+table.mfacts td{vertical-align:top;word-break:break-word}
+table.mfacts td:first-child{width:22%}
+.macts{white-space:nowrap;text-align:right;width:1%}
+.mgraph svg{width:100%;height:min(70vh,720px);background:var(--bg);border:1px solid var(--bd)}
+.gedge{stroke:var(--bd);stroke-width:1.5}
+.glabel{fill:var(--mut);font-size:10px;text-anchor:middle}
+.gname{fill:var(--fg);font-size:12px;text-anchor:middle}
+.gnode{cursor:pointer}.gnode:hover circle,.gnode:focus circle{stroke:var(--acc);stroke-width:3}
+@media (max-width:640px){table.mfacts td:first-child{width:auto}.macts{white-space:normal}}

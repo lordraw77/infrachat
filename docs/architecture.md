@@ -32,6 +32,8 @@ Slow model calls and tool calls run in helper threads, so **Stop** can abandon t
 
 `ToolRegistry` keeps, per domain, the running MCP client, its tools in OpenAI format and a routing table. Its dictionaries are **copy-on-write**: they are replaced, never modified, so the status endpoint and the agent loop always read a consistent snapshot while an MCP is being restarted. If a tool name exists in both MCPs, the second one is prefixed with its domain (`linux__name`). If an MCP process dies, the registry restarts it on the next call.
 
+Every exposed tool gets an extra required argument, `purpose`: one sentence in which the model says what the call is for. The registry strips it before the call reaches the MCP server; the UI shows it as the title of the step.
+
 ## Streaming events
 
 `/api/chat` answers with `text/event-stream`. Each event has a name and a JSON payload:
@@ -41,7 +43,8 @@ Slow model calls and tool calls run in helper threads, so **Stop** can abandon t
 | `user` | `{text}` | yes |
 | `route` | `{domains}` | yes |
 | `token` | `{text}`: a piece of the answer | no (transient) |
-| `tool_call` | `{id, name, args}` | yes |
+| `memory` | `{facts}`: facts from the memory added to the prompt | yes |
+| `tool_call` | `{id, name, args, purpose}`: `purpose` is what the call is for (see below) | yes |
 | `tool_result` | `{id, name, sec, result, error}` | yes |
 | `llm` | `{sec, prompt, completion}`: token usage of one model call | no (transient) |
 | `answer` | `{text}`: the final answer | yes |
@@ -75,6 +78,10 @@ All routes are under `/api`. Write requests need a matching `Origin` (see [Rever
 | `POST /config/providers`, `PUT`/`DELETE /config/providers/{name}` | Manage LLM providers |
 | `POST /config/servers`, `PUT`/`DELETE /config/servers/{n}` | Manage SSH servers |
 | `POST /config/mcp/{domain}/restart` | Restart an MCP |
+| `GET /memory`, `GET /memory/graph`, `GET /memory/status` | [Memory](memory.md): entities with their facts (filters `q kind scope`), the graph, the extraction status |
+| `POST /memory/facts`, `PUT`/`DELETE /memory/facts/{id}` | Add, edit (also `private`), delete a fact |
+| `PUT`/`DELETE /memory/entities/{id}` | Rename an entity, change kind or aliases, delete it with its facts |
+| `POST /memory/rescan` | Read the history again: `{all: false}` the new messages, `{all: true}` everything |
 
 Chat requests of different users run concurrently (one per chat). A configuration change needs the agent idle: it is refused with `409` while any request runs, and new requests are refused while it is applied.
 
@@ -82,6 +89,7 @@ Chat requests of different users run concurrently (one per chat). A configuratio
 
 - `.env`: configuration (edited in place; a backup of the previous version is written to the data directory).
 - `data/chats/<id>.json`: one file per chat with its owner, events and LLM history.
+- `data/memory.db` (SQLite): the [memory](memory.md) (entities, facts, which chats have been read).
 - `data/infrachat.db` (SQLite): login sessions (token hashes) and the append-only [audit trail](audit.md).
 - The user accounts are not stored by InfraChat: they are in the LDAP directory (`lldap-data` volume for the bundled lldap).
 

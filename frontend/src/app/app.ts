@@ -6,6 +6,7 @@ import { LoginPage } from './login';
 import { ProfilePage } from './profile';
 import { UsersPage } from './users';
 import { AuditPage } from './audit';
+import { MemoryPage } from './memory';
 
 interface Item {
   kind: 'user' | 'bot' | 'err' | 'step' | 'meta';
@@ -64,7 +65,7 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random
 @Component({
   selector: 'app-root',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ConfigPage, LoginPage, ProfilePage, UsersPage, AuditPage],
+  imports: [ConfigPage, LoginPage, ProfilePage, UsersPage, AuditPage, MemoryPage],
   templateUrl: './app.html',
 })
 export class App {
@@ -82,7 +83,7 @@ export class App {
   draft = signal('');
   theme = signal<Theme>(this.loadTheme());
   themeLabel = computed(() => THEME_LABEL[this.theme()]);
-  view = signal<'chat' | 'config' | 'profile' | 'users' | 'audit'>('chat');
+  view = signal<'chat' | 'config' | 'profile' | 'users' | 'audit' | 'memory'>('chat');
   authCfg = signal<AuthConfig | null>(null);
   user = signal<User | null>(null);   // null = not signed in (while authentication is on)
   ready = signal(false);
@@ -359,6 +360,7 @@ export class App {
         break;
       case 'stopped': st.live.set(''); st.push({ kind: 'meta', text: `⏹ stopped after ${e.data.sec}s` }); break;
       case 'llm': break;
+      case 'memory': st.push({ kind: 'meta', text: `🧠 ${e.data.facts} fact${e.data.facts === 1 ? '' : 's'} from memory` }); break;
       case 'route': st.pending.set('🧭 MCP: ' + e.data.domains.join(', ') + ' — processing…'); break;
       case 'tool_call':
         st.live.set('');  // text streamed before a tool call is not part of the final answer

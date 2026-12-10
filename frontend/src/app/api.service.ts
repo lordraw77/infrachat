@@ -36,6 +36,7 @@ export interface Config {
   linux: { image: string };
   settings: { max_tool_rounds: number; default_max_tool_rounds: number; llm_timeout: number; default_llm_timeout: number; allowed_origins: string; streaming: boolean;
     router_heuristic: boolean;
+    memory: { enabled: boolean; provider: string; model: string; providers: string[] };
     cache: { enabled: boolean; backend: 'memory' | 'redis'; entries: number; hits: number; misses: number; ttl: number; error: string; redis_url: string } };
   servers: ServerCfg[];
   mcps: McpCfg[];
@@ -57,6 +58,25 @@ export interface AuditFilters {
   q?: string; user?: string; category?: string; action?: string; status?: string; chat?: string; since?: string; until?: string;
 }
 
+export interface MemFact {
+  id: number; entity_id: number; attribute: string; value: string; target: string | null; target_id: number | null;
+  statement: string; private: boolean; confidence: number; source: 'extract' | 'chat' | 'user'; chat: string;
+  author: string; previous: string; updated: number; seen: number;
+}
+export interface MemEntity { id: number; name: string; kind: string; aliases: string[]; updated: number; facts: MemFact[] }
+export interface MemGraph {
+  nodes: { id: number; name: string; kind: string; facts: number }[];
+  edges: { id: number; source: number; target: number; label: string }[];
+}
+export interface MemStatus {
+  enabled: boolean; provider: string; model: string; chats: number; entities: number; facts: number; scanned: number;
+  errors: number; queued: number; current: string; processed: number; facts_learned: number; last_error: string;
+}
+export interface MemFactInput {
+  subject: string; kind: string; attribute: string; value: string; statement: string; related: string;
+  multi_valued: boolean; private: boolean;
+}
+
 export interface ChatInfo { id: string; title: string; updated: number; running?: boolean; snippet?: string }
 
 export type ChatEvent =
@@ -68,6 +88,7 @@ export type ChatEvent =
   | { ev: 'tool_result'; data: { id: string; name: string; sec: number; result: string; error: boolean } }
   | { ev: 'llm'; data: { sec: number; prompt: number | null; completion: number | null } }
   | { ev: 'token'; data: { text: string } }
+  | { ev: 'memory'; data: { facts: number } }
   | { ev: 'answer'; data: { text: string } }
   | { ev: 'done'; data: { sec: number; in: number; out: number } }
   | { ev: 'error'; data: { message: string } };
@@ -129,6 +150,20 @@ export class ApiService {
       body: JSON.stringify(body),
     });
   }
+
+  // long-term memory
+  memory = (q = '', kind = '', scope = '') => this.json<{ entities: MemEntity[]; kinds: string[] }>(
+    '/api/memory?' + new URLSearchParams({ q, kind, scope }).toString());
+  memoryGraph = () => this.json<MemGraph>('/api/memory/graph');
+  memoryStatus = () => this.json<MemStatus>('/api/memory/status');
+  memoryRescan = (all: boolean) => this.send<{ queued: number }>('POST', '/api/memory/rescan', { all });
+  addFact = (f: MemFactInput) => this.send<{ fact: MemFact }>('POST', '/api/memory/facts', f);
+  editFact = (id: number, f: Partial<{ attribute: string; value: string; statement: string; private: boolean; related: string }>) =>
+    this.send<{ fact: MemFact }>('PUT', '/api/memory/facts/' + id, f);
+  deleteFact = (id: number) => this.send<{ ok: boolean }>('DELETE', '/api/memory/facts/' + id);
+  editEntity = (id: number, e: { name?: string; kind?: string; aliases?: string }) =>
+    this.send<{ ok: boolean }>('PUT', '/api/memory/entities/' + id, e);
+  deleteEntity = (id: number) => this.send<{ ok: boolean }>('DELETE', '/api/memory/entities/' + id);
 
   config = () => this.json<Config>('/api/config');
   /** Configuration write call: returns the updated configuration. */

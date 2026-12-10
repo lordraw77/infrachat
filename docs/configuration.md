@@ -19,6 +19,8 @@ The page has five tabs.
 | **Cache routing decisions and the model list** | Model routing answers are remembered and reused for the same request, and the model list is kept for 60 s. Shows the backend in use, entries, hits and misses, and a **Clear cache** button. Variable: `INFRACHAT_CACHE` (`1`/`0`). |
 | **Cache lifetime** | Seconds an entry is kept (default 3600). Variable: `INFRACHAT_CACHE_TTL`. |
 | **Redis URL** | Optional. Empty = in-memory cache (lost on restart). With `redis://[:password@]host:6379/0` the cache is shared and persistent; if Redis is unreachable InfraChat falls back to memory without failing. The password is masked in the GUI. Variable: `INFRACHAT_REDIS_URL`. |
+| **Long-term memory** | Learn facts about the infrastructure from the conversations and give the relevant ones to the model. See [Memory](memory.md). Variable: `INFRACHAT_MEMORY` (`1`/`0`). |
+| **Memory model** | Provider and model that extract the facts; empty = the chat ones. Variables: `INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL`. |
 | **Allowed origins (reverse proxy)** | Browser origins accepted in addition to the one matching the `Host` header. See [Reverse proxy](reverse-proxy.md). Variable: `INFRACHAT_ALLOWED_ORIGINS`. |
 
 ## Authentication
@@ -120,6 +122,9 @@ Defaults are in parentheses.
 | `INFRACHAT_CACHE_TTL` | Cache lifetime in seconds (`3600`) |
 | `INFRACHAT_REDIS_URL` | Redis URL for a shared cache; empty = in memory |
 | `INFRACHAT_ALLOWED_ORIGINS` | Extra accepted browser origins, comma-separated |
+| `INFRACHAT_MEMORY` | `1` long-term memory on, `0` off (`1`) |
+| `INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL` | Provider and model that extract facts (default: the chat ones) |
+| `INFRACHAT_MEMORY_CHUNK` | Characters of conversation per extraction call (`8000` with Ollama, whose default context is 4096 tokens; `24000` otherwise) |
 | `INFRACHAT_MCP_NETWORK` | Docker network for the MCP containers, e.g. `host` if the bridge NAT does not work |
 | `INFRACHAT_MCP_INIT_TIMEOUT` | Seconds to wait for an MCP to start, including the image pull (`300`) |
 

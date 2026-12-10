@@ -36,6 +36,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.9.0:** long-term memory of infrastructure facts learned from the chats (history included), shared or private, with a graph view.
 - **1.8.0:** every tool call shows what it is for; senior SRE system prompt.
 - **1.7.0:** search in the chat history; copy an answer or the whole chat as markdown.
 - **1.6.1:** session length configured in minutes.

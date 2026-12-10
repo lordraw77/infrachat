@@ -15,7 +15,7 @@ COPY --from=docker:cli /usr/local/bin/docker /usr/local/bin/docker
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY server.py mcp_agent.py config_store.py cache.py directory.py store.py VERSION ./
+COPY server.py mcp_agent.py config_store.py cache.py directory.py store.py memory.py VERSION ./
 COPY --from=frontend /app/dist/frontend/browser ./static
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="InfraChat" \

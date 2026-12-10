@@ -61,6 +61,7 @@
 
   <button (click)="newChat(); view.set('chat')">New conversation</button>
   <button class="navbtn" (click)="view.set(view() === 'config' ? 'chat' : 'config')">{{ view() === 'config' ? '← Chat' : '⚙ Configuration' }}</button>
+  <button class="navbtn" (click)="view.set(view() === 'memory' ? 'chat' : 'memory')">{{ view() === 'memory' ? '← Chat' : '🧠 Memory' }}</button>
   <button class="navbtn" (click)="view.set(view() === 'audit' ? 'chat' : 'audit')">{{ view() === 'audit' ? '← Chat' : '🕘 Audit trail' }}</button>
   @if (authCfg()?.auth) {
     <button class="navbtn" (click)="view.set(view() === 'users' ? 'chat' : 'users')">{{ view() === 'users' ? '← Chat' : '👥 Users' }}</button>
@@ -89,6 +90,8 @@
   <div class="cfgwrap"><app-profile [user]="user()!" (updated)="user.set($event)" (close)="view.set('chat')" /></div>
 } @else if (view() === 'users') {
   <div class="cfgwrap"><app-users (close)="view.set('chat')" /></div>
+} @else if (view() === 'memory') {
+  <div class="cfgwrap"><app-memory (close)="view.set('chat')" /></div>
 } @else if (view() === 'audit') {
   <div class="cfgwrap"><app-audit (close)="view.set('chat')" /></div>
 } @else {

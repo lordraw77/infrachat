@@ -50,6 +50,10 @@ def reset_state(sv):
     sv.S.cancel.clear()
     sv.S.available = []
     sv.S.turns.clear()
+    os.environ["INFRACHAT_MEMORY"] = "0"   # tests that need the memory turn it on and get an empty one
+    for var in ("INFRACHAT_MEMORY_PROVIDER", "INFRACHAT_MEMORY_MODEL"):
+        os.environ.pop(var, None)
+    sv.memory.MEMORY.reset()
     yield
     sv.S.cancel.clear()
 

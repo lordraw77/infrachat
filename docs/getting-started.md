@@ -117,7 +117,11 @@ For frontend development: `cd frontend && npm start` (proxies API calls to the b
 docker compose pull && docker compose up -d
 ```
 
-Your `.env` and the `infrachat-data` volume (chat history) are kept. Each release is listed in the [Changelog](changelog.md).
+Your `.env` and the `infrachat-data` volume (chat history) are kept. Each release is listed in the [Changelog](changelog.md), with upgrade notes when a release needs attention.
+
+If you build the image yourself from a clone of the repository: `git pull && docker compose up -d --build`.
+
+**Upgrading to 1.9.0:** the new [memory](memory.md) is on by default and, at the first start, reads the whole chat history in the background with the chat model. With a local model on CPU that can take hours and keeps Ollama busy (it pauses while someone chats). To pick a different model first, add `INFRACHAT_MEMORY=0` to `.env`, upgrade, choose the *Memory model* in *Configuration › General*, then turn the memory on there.
 
 ## Next steps
 

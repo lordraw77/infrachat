@@ -218,6 +218,29 @@
           <span class="mono">INFRACHAT_ALLOWED_ORIGINS</span> in <span class="mono">.env</span> or open the GUI
           directly on its own address and port.</p>
       </div>
+      <div class="field">
+        <label class="check"><input type="checkbox" [(ngModel)]="settings.memory_enabled"> Long-term memory</label>
+        <p class="meta">InfraChat learns durable facts about your infrastructure (IPs, DNS, proxies, roles, services,
+          config paths…) from the conversations, and gives the relevant ones to the model in every request. At
+          start-up and after each answer a model reads the chats not read yet, including the old ones. Facts are
+          shared by all users unless someone marks them private; browse and correct them on the 🧠 Memory page.
+          Secrets are never stored.</p>
+      </div>
+      @if (settings.memory_enabled) {
+      <div class="field">
+        <label for="s-memprov">Memory model</label>
+        <div class="row">
+          <select id="s-memprov" [(ngModel)]="settings.memory_provider" aria-label="Provider used to extract facts">
+            <option value="">same provider as the chat</option>
+            @for (p of c.settings.memory.providers; track p) { <option [value]="p">{{ p }}</option> }
+          </select>
+          <input class="grow" [(ngModel)]="settings.memory_model" placeholder="model (empty: the provider's default / the chat model)"
+            aria-label="Model used to extract facts">
+        </div>
+        <p class="meta">Model that reads the conversations to extract facts. Reading the whole history the first time
+          costs one call per chat (more for long ones): a cheaper or local model is usually good enough.</p>
+      </div>
+      }
       <div class="row">
         <button type="button" class="primary" [disabled]="busy()" (click)="saveSettings()">Save</button>
       </div>

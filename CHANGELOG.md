@@ -4,6 +4,15 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-10
+
+### Added
+- **Long-term memory.** InfraChat learns durable facts about the infrastructure (IPs, DNS, proxies, gateways, OS, roles, services, config paths, conventions) and gives the relevant ones to the model in every request. A model reads the chat history in the background (all the existing chats at the first start, then each new turn); during a chat the model can also record, look up and delete facts (`memory_save`, `memory_search`, `memory_forget`). Facts are shared by default and can be made private; facts edited by hand win over the extraction; secrets are never stored. New **🧠 Memory** page with search, editing and a graph of the entities. Settings: `INFRACHAT_MEMORY`, `INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL`, `INFRACHAT_MEMORY_CHUNK`. See `docs/memory.md`.
+
+### Upgrade notes
+- Nothing to migrate: `memory.db` is created in the data volume at the first start.
+- The memory is **on by default** and the first start reads the **whole chat history** in the background with the chat model (or the one set as *Memory model*). With a local model on CPU this takes minutes per chat and keeps Ollama busy (it pauses while someone is chatting). To choose the model first, start with `INFRACHAT_MEMORY=0`, set the model in *Configuration › General*, then turn the memory on.
+
 ## [1.8.0] - 2026-12-10
 
 ### Added

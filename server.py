@@ -41,6 +41,7 @@ from openai import BadRequestError, UnprocessableEntityError
 import cache
 import config_store as cfg
 import directory
+import memory
 import store
 
 HERE = Path(__file__).resolve().parent
@@ -344,6 +345,66 @@ def use_provider(provider: str) -> None:
     S.provider = provider
 
 
+# ── Long-term memory ───────────────────────────────────────────────────────────
+def memory_enabled() -> bool:
+    return os.getenv("INFRACHAT_MEMORY", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def memory_provider() -> str:
+    return os.getenv("INFRACHAT_MEMORY_PROVIDER", "").strip() or S.provider
+
+
+def memory_chunk() -> int:
+    """Transcript characters per extraction call. Local models usually have a small context (Ollama: 4096
+    tokens by default), so they get smaller pieces. INFRACHAT_MEMORY_CHUNK overrides it."""
+    raw = os.getenv("INFRACHAT_MEMORY_CHUNK", "").strip()
+    if raw.isdigit() and int(raw) >= 2000:
+        return int(raw)
+    return 8000 if memory_provider() == "ollama" else 24000
+
+
+def memory_client() -> tuple[Any, str]:
+    """Client and model that extract facts: INFRACHAT_MEMORY_PROVIDER / _MODEL, default the chat ones."""
+    provider = memory_provider()
+    model = os.getenv("INFRACHAT_MEMORY_MODEL", "").strip()
+    if provider == S.provider and S.llm is not None:
+        return S.llm, model or S.model
+    if provider == "ollama":
+        assert_local_ollama()
+    llm, default = agent.build_client(provider)
+    return llm, model or default
+
+
+MEMORY_TOOLS = [{"type": "function", "function": {**t["function"], "parameters": agent.with_purpose(t["function"]["parameters"])[0]}}
+                for t in memory.TOOLS]
+LEARNER = memory.Learner(
+    memory.MEMORY, memory_client, lambda sid: load_chat(sid), timeout=lambda: agent.llm_timeout(), log=lambda m: log(m),
+    chunk_chars=memory_chunk,
+    # thinking models (qwen3...) would spend minutes reasoning: Ollama accepts turning it off
+    extra=lambda: {"reasoning_effort": "none"} if memory_provider() == "ollama" else {},
+    # a local Ollama serves one request at a time on modest hardware: let the chats go first
+    busy=lambda: bool(S.turns) and memory_provider() == "ollama" and S.provider == "ollama")
+
+
+def memory_backfill() -> int:
+    """Queue every saved chat with messages the memory has not read yet (oldest first). Returns how many."""
+    if not memory_enabled() or not CHATS_DIR.is_dir():
+        return 0
+    n = 0
+    for f in sorted(CHATS_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            sid = d["id"]
+            if sid not in S.turns and len(d.get("history") or []) > memory.MEMORY.scanned(sid):
+                LEARNER.enqueue(sid)
+                n += 1
+        except (OSError, ValueError, KeyError):
+            continue
+    if n:
+        log(f"memory: {n} chats queued for fact extraction")
+    return n
+
+
 # ── Chat history (on disk) ───────────────────────────────────────────────────
 def _chat_file(sid: str) -> Path:
     if not _SID_RE.match(sid):
@@ -575,7 +636,20 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
     log(f"turn: routed to {domains}")
     emit("route", {"domains": domains, "via": route_info.get("via", "")})
     tools = S.registry.tools_for(domains)
-    system = {"role": "system", "content": agent.build_system_prompt(domains)}
+    prompt = agent.build_system_prompt(domains)
+    turn = S.turns.get(session)
+    user = turn.user if turn else current_user()
+    if memory_enabled():
+        asked = " ".join(str(m.get("content") or "") for m in history[-7:] if m.get("role") == "user")
+        try:
+            facts = memory.MEMORY.relevant(user, asked)
+            prompt += "\n\n" + memory.prompt_section(facts)
+            tools = tools + MEMORY_TOOLS
+            if facts:
+                emit("memory", {"facts": len(facts)})
+        except Exception as exc:  # noqa: BLE001 - the memory must never break a chat
+            log(f"memory: lookup failed: {type(exc).__name__}: {exc}")
+    system = {"role": "system", "content": prompt}
     limit = agent.max_tool_rounds()
     rounds = 0
 
@@ -624,12 +698,19 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
                 args = json.loads(tc["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = {}
-            why, shown = S.registry.split_purpose(fn, args)
+            if fn in memory.TOOL_NAMES:
+                args = args if isinstance(args, dict) else {}
+                why = str(args.get(agent.PURPOSE) or "").strip()
+                shown = {k: v for k, v in args.items() if k != agent.PURPOSE}
+                call = lambda: memory.call_tool(memory.MEMORY, fn, shown, user, session)  # noqa: E731
+            else:
+                why, shown = S.registry.split_purpose(fn, args)
+                call = lambda: S.registry.call(fn, args)  # noqa: E731
             log(f"tool: {fn} called" + (f" — {why}" if why else ""))
             emit("tool_call", {"id": tc["id"], "name": fn, "args": shown, "purpose": why})
             t1 = time.perf_counter()
             try:
-                result = run_cancellable(lambda: S.registry.call(fn, args), cancel)
+                result = run_cancellable(call, cancel)
             except Cancelled:
                 emit("tool_result", {"id": tc["id"], "name": fn, "sec": round(time.perf_counter() - t1, 2), "error": True,
                                      "result": "Cancelled by the user (the operation may still be running on the target)."})
@@ -1300,6 +1381,8 @@ async def chat(request: Request):
             except Exception as exc:  # noqa: BLE001
                 print(f"[warn] failed to save chat: {exc}", file=sys.stderr)
             S.turns.pop(session, None)
+            if memory_enabled():
+                LEARNER.enqueue(session)   # learn the facts of this turn in the background
             S.turn_lock.leave()
             turn.finish()
 
@@ -1420,6 +1503,8 @@ def config_snapshot() -> dict:
                      "allowed_origins": ", ".join(sorted(allowed_origins())),
                      "streaming": streaming_enabled(),
                      "router_heuristic": agent.router_heuristic_enabled(),
+                     "memory": {"enabled": memory_enabled(), "provider": os.getenv("INFRACHAT_MEMORY_PROVIDER", ""),
+                                "model": os.getenv("INFRACHAT_MEMORY_MODEL", ""), "providers": provider_names()},
                      "cache": {**cache.CACHE.stats(), "redis_url": _mask_url(os.getenv("INFRACHAT_REDIS_URL", ""))}},
         "servers": [cfg.public_server(i, s) for i, s in enumerate(cfg.read_servers(), 1)],
         "mcps": mcp_info(),
@@ -1630,6 +1715,18 @@ async def put_settings(request: Request):
             if url and urlparse(url).scheme not in ("redis", "rediss", "unix"):
                 raise cfg.ConfigError("Redis URL must start with redis://, rediss:// or unix://")
             upd["INFRACHAT_REDIS_URL"] = url or None
+        if "memory_enabled" in b:
+            upd["INFRACHAT_MEMORY"] = "1" if b["memory_enabled"] else "0"
+        if "memory_provider" in b:
+            prov = str(b["memory_provider"] or "").strip()
+            if prov and prov not in provider_names():
+                raise cfg.ConfigError(f"unknown or unconfigured provider for the memory: {prov}")
+            upd["INFRACHAT_MEMORY_PROVIDER"] = prov or None
+        if "memory_model" in b:
+            model = str(b["memory_model"] or "").strip()
+            if len(model) > 200 or any(ch.isspace() for ch in model):
+                raise cfg.ConfigError("invalid memory model name")
+            upd["INFRACHAT_MEMORY_MODEL"] = model or None
         if "allowed_origins" in b:
             try:
                 origins = sorted({normalize_origin(x) for x in re.split(r"[,\s]+", str(b["allowed_origins"] or "")) if x})
@@ -1638,7 +1735,10 @@ async def put_settings(request: Request):
             upd["INFRACHAT_ALLOWED_ORIGINS"] = ",".join(origins) or None
         cfg.set_env(upd)
 
-    return await asyncio.to_thread(apply_config, fn)
+    out = await asyncio.to_thread(apply_config, fn)
+    if memory_enabled() and any(k.startswith("memory_") for k in b):
+        threading.Thread(target=memory_backfill, daemon=True).start()
+    return out
 
 
 @app.post("/api/config/cache/clear")
@@ -1702,6 +1802,128 @@ async def restart(domain: str):
 
 
 # Angular static files (registered last: /api routes take precedence).
+# ── Memory API ────────────────────────────────────────────────────────────────
+def _mem_error(exc: Exception) -> JSONResponse:
+    if isinstance(exc, KeyError):
+        return JSONResponse({"error": str(exc).strip("'")}, status_code=404)
+    return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+def _audit_fact(action: str, f: dict) -> None:
+    """Private facts are audited without their value: the audit trail is visible to every user."""
+    detail = {"id": f.get("id"), "entity": f.get("entity", ""), "attribute": f.get("attribute", "")}
+    if not f.get("private"):
+        detail.update(value=f.get("value", ""), statement=f.get("statement", ""))
+    audit("memory", action, target=f"{f.get('entity', '')} · {f.get('attribute', '')}", detail=detail)
+
+
+@app.get("/api/memory")
+async def memory_list(q: str = "", kind: str = "", scope: str = ""):
+    ents = await asyncio.to_thread(memory.MEMORY.listing, current_user(), q[:200], kind, scope)
+    return {"entities": ents, "kinds": list(memory.KINDS)}
+
+
+@app.get("/api/memory/graph")
+async def memory_graph():
+    return await asyncio.to_thread(memory.MEMORY.graph, current_user())
+
+
+@app.get("/api/memory/status")
+async def memory_status():
+    def get() -> dict:
+        provider = os.getenv("INFRACHAT_MEMORY_PROVIDER", "").strip() or S.provider
+        model = os.getenv("INFRACHAT_MEMORY_MODEL", "").strip() or (S.model if provider == S.provider else "")
+        chats = sum(1 for _ in CHATS_DIR.glob("*.json")) if CHATS_DIR.is_dir() else 0
+        return {"enabled": memory_enabled(), "provider": provider, "model": model or "(provider default)",
+                "chats": chats, **memory.MEMORY.stats(), **LEARNER.status()}
+    return await asyncio.to_thread(get)
+
+
+@app.post("/api/memory/rescan")
+async def memory_rescan(request: Request):
+    """Read the history again: only the new messages, or (`all`) every chat from the start."""
+    b = await request.json() if (await request.body()) else {}
+    if not memory_enabled():
+        return JSONResponse({"error": "the memory is turned off (Configuration > General)"}, status_code=409)
+    if b.get("all"):
+        await asyncio.to_thread(memory.MEMORY.forget_scans)
+    n = await asyncio.to_thread(memory_backfill)
+    audit("memory", "rescan", target="all" if b.get("all") else "new", detail={"queued": n})
+    return {"queued": n}
+
+
+@app.post("/api/memory/facts")
+async def memory_add(request: Request):
+    b = await request.json()
+    user = current_user()
+    try:
+        r = await asyncio.to_thread(lambda: memory.MEMORY.save(
+            str(b.get("subject", "")), str(b.get("attribute", "")), str(b.get("value", "")),
+            statement=str(b.get("statement", "")), kind=str(b.get("kind", "")), related=str(b.get("related", "") or ""),
+            single=not b.get("multi_valued"), private_to=user if b.get("private") else "", confidence=1.0,
+            source="user", author=user))
+    except (ValueError, TypeError) as exc:
+        return _mem_error(exc)
+    if r["action"] == "skipped":
+        return JSONResponse({"error": r.get("reason", "not saved")}, status_code=400)
+    f = memory.MEMORY.fact(r["id"], user) or {}
+    _audit_fact("fact.add", f)
+    return {**r, "fact": f}
+
+
+@app.put("/api/memory/facts/{fid}")
+async def memory_edit(fid: int, request: Request):
+    b = await request.json()
+    user = current_user()
+    try:
+        f = await asyncio.to_thread(lambda: memory.MEMORY.update_fact(
+            fid, user, attribute=b.get("attribute"), value=b.get("value"), statement=b.get("statement"),
+            private=b.get("private"), related=b.get("related")))
+    except (KeyError, ValueError) as exc:
+        return _mem_error(exc)
+    _audit_fact("fact.edit", f)
+    return {"fact": f}
+
+
+@app.delete("/api/memory/facts/{fid}")
+async def memory_delete(fid: int):
+    try:
+        f = await asyncio.to_thread(memory.MEMORY.delete_fact, fid, current_user())
+    except KeyError as exc:
+        return _mem_error(exc)
+    _audit_fact("fact.delete", f)
+    return {"ok": True}
+
+
+@app.put("/api/memory/entities/{eid}")
+async def memory_entity_edit(eid: int, request: Request):
+    b = await request.json()
+    aliases = b.get("aliases")
+    if isinstance(aliases, str):
+        aliases = [a for a in re.split(r"[,\n]+", aliases)]
+    try:
+        await asyncio.to_thread(memory.MEMORY.update_entity, eid, b.get("name"), b.get("kind"), aliases)
+    except (KeyError, ValueError) as exc:
+        return _mem_error(exc)
+    audit("memory", "entity.edit", target=str(b.get("name") or eid), detail={"id": eid, **{k: b[k] for k in ("name", "kind", "aliases") if k in b}})
+    return {"ok": True}
+
+
+@app.delete("/api/memory/entities/{eid}")
+async def memory_entity_delete(eid: int):
+    user = current_user()
+    others = memory.MEMORY.q("SELECT COUNT(*) FROM facts WHERE entity_id=? AND scope='private' AND owner<>?", [eid, user])
+    if others and others[0][0]:
+        return JSONResponse({"error": "other users keep private facts about this entity: delete your facts one by one"},
+                            status_code=409)
+    try:
+        n = await asyncio.to_thread(memory.MEMORY.delete_entity, eid)
+    except KeyError as exc:
+        return _mem_error(exc)
+    audit("memory", "entity.delete", target=str(eid), detail={"id": eid, "facts": n})
+    return {"ok": True, "facts": n}
+
+
 @app.get("/{path:path}", include_in_schema=False)
 async def spa(path: str):
     if path.startswith("api/"):
@@ -1753,6 +1975,7 @@ def main() -> None:
               file=sys.stderr)
 
     store.STORE.purge_sessions()
+    threading.Thread(target=memory_backfill, daemon=True).start()   # learn from the chats not read yet
     store.STORE.audit("system", "start", user="system", detail={
         "version": VERSION, "provider": S.provider, "model": S.model, "mcp": S.available,
         "mcp_errors": S.mcp_errors, "auth": auth_enabled()})

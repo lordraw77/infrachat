@@ -53,7 +53,7 @@ export class ConfigPage {
   authForm = { enabled: true, url: '', base_dn: '', users_dn: '', bind_dn: '', bind_password: '', flavor: 'lldap', lldap_url: '',
     registration: true, session_minutes: '720' };
   settings = { max_tool_rounds: '', llm_timeout: '', allowed_origins: '', streaming: true, router_heuristic: true,
-    cache_enabled: true, cache_ttl: '', redis_url: '' };
+    cache_enabled: true, cache_ttl: '', redis_url: '', memory_enabled: true, memory_provider: '', memory_model: '' };
 
   constructor() {
     this.load();
@@ -90,7 +90,8 @@ export class ConfigPage {
       flavor: a.flavor, lldap_url: a.lldap_url, registration: a.registration, session_minutes: String(a.session_minutes) };
     this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), llm_timeout: String(c.settings.llm_timeout), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming,
       router_heuristic: c.settings.router_heuristic, cache_enabled: c.settings.cache.enabled,
-      cache_ttl: String(c.settings.cache.ttl), redis_url: c.settings.cache.redis_url };
+      cache_ttl: String(c.settings.cache.ttl), redis_url: c.settings.cache.redis_url,
+      memory_enabled: c.settings.memory.enabled, memory_provider: c.settings.memory.provider, memory_model: c.settings.memory.model };
   }
 
   /** Run a write, show the outcome and refresh the config + the sidebar. */
