@@ -108,6 +108,7 @@
           <div class="step" [class.fail]="i.failed">
             <details>
               <summary>→ <span class="mono">{{ i.name }}</span>
+                @if (i.purpose) { <span class="why" [class.derived]="i.derived" [title]="i.purpose">— {{ i.purpose }}</span> }
                 <span class="pend">{{ i.done ? (i.failed ? '✗ ' : '✓ ') + i.sec + 's' : '…' }}</span>
               </summary>
               <div class="res mono">{{ i.args }}</div>

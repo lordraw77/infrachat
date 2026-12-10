@@ -64,7 +64,7 @@ export type ChatEvent =
   | { ev: 'user'; data: { text: string } }
   | { ev: 'stopped'; data: { sec: number } }
   | { ev: 'route'; data: { domains: string[]; via?: string } }
-  | { ev: 'tool_call'; data: { id: string; name: string; args: unknown } }
+  | { ev: 'tool_call'; data: { id: string; name: string; args: unknown; purpose?: string } }
   | { ev: 'tool_result'; data: { id: string; name: string; sec: number; result: string; error: boolean } }
   | { ev: 'llm'; data: { sec: number; prompt: number | null; completion: number | null } }
   | { ev: 'token'; data: { text: string } }

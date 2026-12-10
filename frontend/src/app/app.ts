@@ -15,6 +15,8 @@ interface Item {
   id?: string;
   name?: string;
   args?: string;
+  purpose?: string;   // what the step is for: stated by the model, or derived from the arguments
+  derived?: boolean;  // true when the model gave no purpose and `purpose` was derived
   result?: string;
   sec?: number;
   failed?: boolean;
@@ -38,6 +40,23 @@ class ChatState {
   patch(id: string, p: Partial<Item>) {
     this.items.update(a => a.map(i => (i.kind === 'step' && i.id === id ? { ...i, ...p } : i)));
   }
+}
+
+/** Step title when the model did not state a purpose: the most telling arguments, shortened. */
+const STEP_KEYS = ['server_id', 'node', 'vmid', 'name', 'service', 'path', 'command'];
+function describeArgs(args: unknown): string {
+  if (!args || typeof args !== 'object') return '';
+  const a = args as Record<string, unknown>;
+  const keys = [...STEP_KEYS.filter(k => k in a), ...Object.keys(a).filter(k => !STEP_KEYS.includes(k))];
+  const parts: string[] = [];
+  for (const k of keys) {
+    const v = a[k];
+    if (v === null || v === undefined || v === '' || typeof v === 'object') continue;
+    const line = String(v).split('\n')[0];
+    parts.push(`${k}=${line.length > 60 ? line.slice(0, 59) + '…' : line}`);
+    if (parts.length === 3) break;
+  }
+  return parts.join(' · ');
 }
 
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
@@ -211,7 +230,7 @@ export class App {
       if (i.kind === 'user') out.push('## You\n\n' + (i.text ?? ''));
       else if (i.kind === 'bot') out.push('## Assistant\n\n' + (i.text ?? ''));
       else if (i.kind === 'err') out.push('> Error: ' + (i.text ?? ''));
-      else if (i.kind === 'step') out.push(`> Tool call: \`${i.name}\`\n\n\`\`\`json\n${i.args ?? ''}\n\`\`\``);
+      else if (i.kind === 'step') out.push(`> Tool call: \`${i.name}\`${i.purpose && !i.derived ? ' — ' + i.purpose : ''}\n\n\`\`\`json\n${i.args ?? ''}\n\`\`\``);
     }
     return out.join('\n\n') + '\n';
   }
@@ -343,7 +362,11 @@ export class App {
       case 'route': st.pending.set('🧭 MCP: ' + e.data.domains.join(', ') + ' — processing…'); break;
       case 'tool_call':
         st.live.set('');  // text streamed before a tool call is not part of the final answer
-        st.push({ kind: 'step', id: e.data.id, name: e.data.name, args: JSON.stringify(e.data.args, null, 2) });
+        {
+          const why = (e.data.purpose ?? '').trim();
+          st.push({ kind: 'step', id: e.data.id, name: e.data.name, args: JSON.stringify(e.data.args, null, 2),
+                    purpose: why || describeArgs(e.data.args), derived: !why });
+        }
         break;
       case 'tool_result':
         st.patch(e.data.id, { done: true, failed: e.data.error, sec: e.data.sec, result: e.data.result });

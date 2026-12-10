@@ -45,6 +45,26 @@ except ImportError:  # pragma: no cover
 P = "PROXMOX_MCP"
 DEBUG = False
 MAX_TOOL_RESULT = 20000
+
+# Every exposed tool gets this extra required argument: the model states what the call is for, the UI
+# shows it as the step title, and the registry strips it before the call reaches the MCP server.
+PURPOSE = "purpose"
+PURPOSE_SCHEMA = {"type": "string",
+                  "description": "What this call does and why: one short sentence in the user's language."}
+
+
+def with_purpose(schema: Optional[dict]) -> tuple[dict, bool]:
+    """Copy of an MCP input schema with the `purpose` argument added (required, listed first).
+
+    Returns (schema, injected). A tool that already has its own `purpose` argument is left as it is."""
+    schema = dict(schema or {"type": "object", "properties": {}})
+    props = schema.get("properties") or {}
+    if schema.get("type", "object") != "object" or PURPOSE in props:
+        return schema, False
+    schema["type"] = "object"
+    schema["properties"] = {PURPOSE: PURPOSE_SCHEMA, **props}
+    schema["required"] = [PURPOSE] + [r for r in (schema.get("required") or []) if r != PURPOSE]
+    return schema, True
 DEFAULT_MAX_TOOL_ROUNDS = 20
 
 
@@ -347,6 +367,7 @@ class ToolRegistry:
         self.clients: dict[str, MCPClient] = {}
         self.by_domain: dict[str, list[dict]] = {}   # domain -> tools in OpenAI format
         self._route: dict[str, tuple[str, str]] = {}  # exposed name -> (domain, original name)
+        self._purpose: frozenset[str] = frozenset()   # exposed names that got the injected `purpose`
 
     def add(self, domain: str, client: MCPClient, starter: Any = None) -> int:
         """Register (or replace) the MCP of a domain. The slow part runs outside the lock.
@@ -360,24 +381,29 @@ class ToolRegistry:
             raise
         with self._lock:
             route = {k: v for k, v in self._route.items() if v[0] != domain}
+            purpose = {k for k in self._purpose if k in route}
             exposed = []
             for t in tools:
                 name = t["name"]
                 if name in route:  # name collision between MCPs: prefix with the domain
                     name = f"{domain}__{name}"
                 route[name] = (domain, t["name"])
+                params, injected = with_purpose(t.get("inputSchema"))
+                if injected:
+                    purpose.add(name)
                 exposed.append({
                     "type": "function",
                     "function": {
                         "name": name,
                         "description": t.get("description", ""),
-                        "parameters": t.get("inputSchema", {"type": "object", "properties": {}}),
+                        "parameters": params,
                     },
                 })
             old = self.clients.get(domain)
             if starter is not None:
                 self._starters = {**self._starters, domain: starter}
             self._route = route
+            self._purpose = frozenset(purpose)
             self.clients = {**self.clients, domain: client}
             self.by_domain = {**self.by_domain, domain: exposed}
         if old is not None and old is not client:
@@ -389,6 +415,7 @@ class ToolRegistry:
         with self._lock:
             old = self.clients.get(domain)
             self._route = {k: v for k, v in self._route.items() if v[0] != domain}
+            self._purpose = frozenset(k for k in self._purpose if k in self._route)
             self.clients = {k: v for k, v in self.clients.items() if k != domain}
             self.by_domain = {k: v for k, v in self.by_domain.items() if k != domain}
             self._starters = {k: v for k, v in self._starters.items() if k != domain}
@@ -418,7 +445,18 @@ class ToolRegistry:
         by_domain = self.by_domain
         return [t for d in domains for t in by_domain.get(d, [])]
 
+    def split_purpose(self, name: str, args: dict) -> tuple[str, dict]:
+        """(purpose, real arguments) of a call: the injected `purpose` is taken out of the arguments.
+
+        Tools with a `purpose` argument of their own keep it. The caller's dict is not modified."""
+        if name not in self._purpose or PURPOSE not in args:
+            return "", args
+        rest = {k: v for k, v in args.items() if k != PURPOSE}
+        why = args[PURPOSE]
+        return (why.strip() if isinstance(why, str) else ""), rest
+
     def call(self, name: str, args: dict) -> str:
+        _, args = self.split_purpose(name, args)  # the MCP server never sees the injected argument
         route, clients = self._route, self.clients  # one consistent snapshot
         if name not in route:
             return json.dumps({"error": f"Unknown tool: {name}"})
@@ -887,8 +925,9 @@ def run_turn(llm: OpenAI, model: str, registry: ToolRegistry, domains: list[str]
                 args = json.loads(tc["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = {}
-            preview = json.dumps(args, ensure_ascii=False)
-            print(f"  → {fn}({preview if len(preview) <= 100 else preview[:97] + '…'})")
+            why, shown = registry.split_purpose(fn, args)
+            preview = json.dumps(shown, ensure_ascii=False)
+            print(f"  → {fn}({preview if len(preview) <= 100 else preview[:97] + '…'})" + (f" — {why}" if why else ""))
             t1 = time.perf_counter()
             result = registry.call(fn, args)
             took = time.perf_counter() - t1

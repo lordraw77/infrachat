@@ -20,7 +20,7 @@ InfraChat is a web UI (Angular + FastAPI) in front of an LLM agent that talks to
 ## Features
 
 - Natural-language operations on Proxmox (VMs, containers, storage, backups, cluster) and on multiple Linux hosts via SSH
-- **Streamed answers** (token by token), live tool calls, and a **Stop** button that interrupts slow models and tools
+- **Streamed answers** (token by token), live tool calls each labelled with what it is for, and a **Stop** button that interrupts slow models and tools
 - Pluggable LLM providers: **Ollama** (local / private LAN) or **NVIDIA** cloud API, plus any OpenAI-compatible provider
 - Configuration page with tabs (General, MCP servers, LLM providers, Proxmox, SSH servers): everything is editable from the GUI and written to `.env`
 - Cap on tool-call rounds per request; crashed MCP servers are detected and restarted automatically

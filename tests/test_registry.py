@@ -79,3 +79,59 @@ def test_dead_mcp_without_starter_or_with_failing_starter_reports_a_clear_error(
     r.clients["proxmox"].dead = True
     out = r.call("t0", {})
     assert "could not be restarted" in out and "docker unavailable" in out
+
+
+class SchemaClient(FakeClient):
+    """FakeClient with real input schemas, recording the arguments each call receives."""
+
+    def __init__(self, tools):
+        super().__init__(0)
+        self.tools, self.calls = tools, []
+
+    def list_tools(self): return self.tools
+
+    def call_tool(self, name, args):
+        self.calls.append((name, args))
+        return f"ok:{name}"
+
+
+def test_purpose_is_required_in_every_schema_and_stripped_before_the_mcp(agent):
+    c = SchemaClient([
+        {"name": "run", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}},
+                                        "required": ["command"]}},
+        {"name": "bare"},  # no inputSchema at all
+    ])
+    r = agent.ToolRegistry()
+    r.add("linux", c)
+    params = {t["function"]["name"]: t["function"]["parameters"] for t in r.tools_for(["linux"])}
+    for p in params.values():
+        assert p["properties"]["purpose"]["type"] == "string"
+        assert p["required"][0] == "purpose"
+    assert params["run"]["required"] == ["purpose", "command"]
+    assert "purpose" not in c.tools[0]["inputSchema"]["properties"]  # the MCP's own schema is not modified
+
+    args = {"purpose": " Check the uptime ", "command": "uptime"}
+    assert r.split_purpose("run", args) == ("Check the uptime", {"command": "uptime"})
+    assert r.call("run", args) == "ok:run"
+    assert c.calls == [("run", {"command": "uptime"})]
+    assert args["purpose"] == " Check the uptime "  # the caller's dict (kept in history) is untouched
+
+
+def test_tool_with_its_own_purpose_argument_keeps_it(agent):
+    own = {"type": "object", "properties": {"purpose": {"type": "string"}}}
+    c = SchemaClient([{"name": "tag", "inputSchema": own}])
+    r = agent.ToolRegistry()
+    r.add("linux", c)
+    assert r.tools_for(["linux"])[0]["function"]["parameters"] == own
+    assert r.split_purpose("tag", {"purpose": "x"}) == ("", {"purpose": "x"})
+    r.call("tag", {"purpose": "x"})
+    assert c.calls == [("tag", {"purpose": "x"})]
+
+
+def test_missing_purpose_is_tolerated(agent):
+    c = SchemaClient([{"name": "run", "inputSchema": {"type": "object", "properties": {}}}])
+    r = agent.ToolRegistry()
+    r.add("linux", c)
+    assert r.split_purpose("run", {}) == ("", {})
+    assert r.split_purpose("run", {"purpose": 42}) == ("", {})
+    assert r.call("run", {}) == "ok:run"

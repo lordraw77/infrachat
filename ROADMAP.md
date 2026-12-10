@@ -36,6 +36,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.8.0:** every tool call shows what it is for; senior SRE system prompt.
 - **1.7.0:** search in the chat history; copy an answer or the whole chat as markdown.
 - **1.6.1:** session length configured in minutes.
 - **1.6.0:** configurable provider timeout; the session cookie slides with the session.

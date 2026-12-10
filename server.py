@@ -624,8 +624,9 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
                 args = json.loads(tc["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = {}
-            log(f"tool: {fn} called")
-            emit("tool_call", {"id": tc["id"], "name": fn, "args": args})
+            why, shown = S.registry.split_purpose(fn, args)
+            log(f"tool: {fn} called" + (f" — {why}" if why else ""))
+            emit("tool_call", {"id": tc["id"], "name": fn, "args": shown, "purpose": why})
             t1 = time.perf_counter()
             try:
                 result = run_cancellable(lambda: S.registry.call(fn, args), cancel)
@@ -1237,7 +1238,7 @@ def _audit_turn_event(meta: dict, sid: str, ev: str, data: dict, pending: dict) 
         res, cut = store.clip(str(data.get("result", "")))
         rec("tool", data.get("name", ""), target=data.get("name", ""), status="error" if data.get("error") else "ok",
             duration_ms=int(data.get("sec", 0) * 1000),
-            detail={"args": call.get("args", {}), "result": res, "result_chars": len(str(data.get("result", ""))),
+            detail={"purpose": call.get("purpose", ""), "args": call.get("args", {}), "result": res, "result_chars": len(str(data.get("result", ""))),
                     "truncated": cut})
     elif ev == "answer":
         text, cut = store.clip(data["text"])

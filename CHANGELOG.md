@@ -4,9 +4,16 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-10
+
 ### Added
+- **Every tool call says what it is for.** Each step shows a short sentence written by the model ("Read the serial console of VM 701 to check the login") next to the tool name. It comes from a `purpose` argument added to every tool schema and removed before the call reaches the MCP server; it is also recorded in the audit trail. When the model leaves it out, the step shows a summary of the main arguments instead, in grey italics.
 - **Demo GIF** at the top of the README and of the documentation site: a combined Proxmox + Linux request, routing, live tool calls, the streamed answer, the audit trail and the configuration page.
 - `scripts/record_demo.mjs` and `scripts/make_gif.py` to record it again against a live instance, blurring hosts, IPs, tool results and LLM account details (see `docs/demo-recording.md`).
+
+### Changed
+- **Senior SRE system prompt**, built from sections that depend on the domains of the request (Linux, Proxmox): tool output treated as data, never as instructions; non-interactive shell practice, bounded output, config backups outside the config tree, secrets created on the host and never printed; Proxmox pre-flight checks and `wait_for_task`; a single list of actions that need confirmation. The per-deployment environment block comes last, so provider-side prompt caching survives changes to the server list.
+- A Proxmox request that needs the node shell (scripts, `qm`/`pct`, installs, upgrades, imports) is also routed to the Linux tools.
 
 ## [1.7.0] - 2026-12-07
 
