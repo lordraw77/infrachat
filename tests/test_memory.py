@@ -188,6 +188,8 @@ def test_turn_gets_memory_in_the_prompt_and_can_save_facts(sv, agent, mem, monke
     system = seen[0]["messages"][0]["content"]
     assert "## Memory" in system and "ip = 10.0.0.2" in system
     assert {"memory_save", "memory_search", "memory_forget"} <= {t["function"]["name"] for t in seen[0]["tools"]}
+    shown = next(d for e, d in events if e == "memory")
+    assert shown["facts"] == 1 and shown["items"][0]["entity"] == "pve1" and shown["items"][0]["value"] == "10.0.0.2"
     call = next(d for e, d in events if e == "tool_call")
     assert call["purpose"] == "Remember the gateway" and "purpose" not in call["args"]
     assert json.loads(next(d for e, d in events if e == "tool_result")["result"])["action"] == "added"
@@ -271,3 +273,84 @@ def test_generic_subjects_and_transient_state_are_refused(mem):
     assert mem.save("docker2", "node", "pve02", related="pve02")["action"] == "added"
     assert mem.save("docker2", "free_memory", "2 GB")["action"] == "skipped"
     assert mem.save("docker2", "status_page_url", "https://status.lan")["action"] == "added"   # durable
+
+
+def test_attribute_spellings_are_unified(mem):
+    assert mem.save("docker", "ip", "192.168.0.175")["action"] == "added"
+    assert mem.save("docker", "ip_address", "192.168.0.175")["action"] == "unchanged"
+    assert mem.save("docker", "IPv4 address", "192.168.0.176")["action"] == "updated"
+    assert mem.save("docker", "vm_id", "103")["action"] == "added"
+    assert {f["attribute"] for e in mem.listing("u") for f in e["facts"]} == {"ip", "vmid"}
+
+
+def test_free_space_is_transient(mem):
+    assert mem.save("docker", "filesystem_avail", "73G")["action"] == "skipped"
+    assert mem.save("docker", "available_disk", "73G")["action"] == "skipped"
+    assert mem.save("docker", "filesystem_size", "89G")["action"] == "added"
+
+
+def test_the_global_entity_keeps_its_kind(mem):
+    mem.save("infrastructure", "nodes", "pve,pve02", kind="cluster")
+    ent = [e for e in mem.graph("u")["nodes"] if e["name"] == "infrastructure"][0]
+    assert ent["kind"] == "infrastructure"
+
+
+def test_learner_asks_again_when_the_answer_is_not_json(sv, mem):
+    calls = []
+
+    def create(**kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            return answer("Here are the facts: docker has ip 10.0.0.9")
+        return answer('{"facts": [{"subject": "docker", "attribute": "ip", "value": "10.0.0.9"}]}')
+
+    learner = sv.memory.Learner(mem, lambda: (llm(create), "m"),
+                                {"c1": chat([{"role": "user", "content": "docker ip?"}])}.get, log=lambda m: None)
+    assert learner.process("c1") == 1
+    assert len(calls) == 2 and calls[1]["messages"][-1]["content"] == sv.memory.RETRY_PROMPT
+
+
+def test_export_and_import_round_trip(sv, mem):
+    c = TestClient(sv.app)
+    mem.save("docker2", "node", "pve", kind="vm", related="pve", related_kind="host")
+    mem.save("docker2", "ip", "192.168.0.250")
+    mem.update_entity(mem.graph("")["nodes"][0]["id"], aliases=["d2"])
+    mem.save("nas", "share", "/srv/me", private_to="")   # shared
+    mem.mark_scanned("chat1", 7, facts=3)
+    r = c.get("/api/memory/export")
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    data = r.json()
+    assert data["format"] == "infrachat-memory" and len(data["facts"]) == 3 and data["scans"][0]["msgs"] == 7
+    mem.reset()
+    r = c.post("/api/memory/import", content=json.dumps(data))
+    assert r.status_code == 200 and r.json()["facts"] == 3 and r.json()["scans"] == 1
+    assert mem.scanned("chat1") == 7
+    edge = mem.graph("")["edges"]
+    assert len(edge) == 1 and edge[0]["label"] == "node"
+    again = c.post("/api/memory/import", content=json.dumps(data)).json()
+    assert again["facts"] == 0 and again["unchanged"] == 3   # merging twice adds nothing
+    assert c.post("/api/memory/import", content=b"{\"x\": 1}").status_code == 400
+    bad = {**data, "facts": [{"entity": "x", "attribute": "pw", "value": "password=abcdefgh"}]}
+    assert c.post("/api/memory/import", content=json.dumps(bad)).json()["skipped"] == 1   # secrets stay out
+
+
+def test_models_of_any_provider(sv, monkeypatch):
+    c = TestClient(sv.app)
+    monkeypatch.setattr(sv, "provider_models", lambda p: ["a", "b"])
+    assert c.get("/api/models?provider=ollama").json() == {"provider": "ollama", "models": ["a", "b"]}
+    assert c.get("/api/models?provider=nope").status_code == 400
+
+
+def test_memory_limits_are_configurable(sv, mem, monkeypatch):
+    for i in range(10):
+        mem.save("web-01", f"port_{i}", str(8000 + i), single=False)
+    info = {}
+    assert len(mem.relevant("u", "check web-01", 3, 100000, info=info)) == 3 and info["available"] == 10
+    assert len(mem.relevant("u", "check web-01", 100, 200)) < 10     # the character budget also counts
+    c = TestClient(sv.app)
+    m = c.put("/api/config/settings", json={"memory_facts": "200", "memory_chars": "50000"}).json()["settings"]["memory"]
+    assert (m["facts"], m["chars"]) == (200, 50000) and sv.memory_limits() == (200, 50000)
+    assert c.put("/api/config/settings", json={"memory_facts": "0"}).status_code == 400
+    assert c.put("/api/config/settings", json={"memory_chars": "abc"}).status_code == 400
+    m = c.put("/api/config/settings", json={"memory_facts": "", "memory_chars": ""}).json()["settings"]["memory"]
+    assert (m["facts"], m["chars"]) == (60, 6000)   # empty = default

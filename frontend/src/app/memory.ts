@@ -4,6 +4,7 @@ import { ApiService, MemEntity, MemFact, MemFactInput, MemGraph, MemStatus } fro
 
 interface GNode { id: number; name: string; kind: string; facts: number; x: number; y: number }
 interface GEdge { id: number; a: GNode; b: GNode; label: string }
+interface Box { x: number; y: number; w: number; h: number }
 
 const KIND_COLOR: Record<string, string> = {
   infrastructure: '#d4a017', host: '#2e9d5b', vm: '#3a7bd5', container: '#7b5cd6', service: '#d0603a',
@@ -12,19 +13,17 @@ const KIND_COLOR: Record<string, string> = {
 const emptyFact = (): MemFactInput =>
   ({ subject: '', kind: 'host', attribute: '', value: '', statement: '', related: '', multi_valued: false, private: false });
 
-/** Force-directed layout, computed once (the graph is small: tens to a few hundred entities). */
-function layout(g: MemGraph): { nodes: GNode[]; edges: GEdge[]; box: string } {
-  const n = g.nodes.length;
-  const nodes: GNode[] = g.nodes.map((x, i) => ({
-    ...x, x: Math.cos((2 * Math.PI * i) / Math.max(n, 1)) * 40 * Math.sqrt(n + 1),
-    y: Math.sin((2 * Math.PI * i) / Math.max(n, 1)) * 40 * Math.sqrt(n + 1),
-  }));
-  const byId = new Map(nodes.map(x => [x.id, x]));
-  const edges: GEdge[] = g.edges.filter(e => byId.has(e.source) && byId.has(e.target))
-    .map(e => ({ id: e.id, a: byId.get(e.source)!, b: byId.get(e.target)!, label: e.label }));
-  const K = 90;
-  for (let it = 0; it < 300; it++) {
-    const t = 1 - it / 300;
+/** Force-directed layout of one connected group, centred on 0,0. */
+function force(nodes: GNode[], edges: GEdge[]) {
+  const n = nodes.length;
+  if (n === 1) { nodes[0].x = 0; nodes[0].y = 0; return; }
+  nodes.forEach((v, i) => {
+    v.x = Math.cos((2 * Math.PI * i) / n) * 30 * Math.sqrt(n);
+    v.y = Math.sin((2 * Math.PI * i) / n) * 30 * Math.sqrt(n);
+  });
+  const K = 90, iters = n > 150 ? 150 : 300;
+  for (let it = 0; it < iters; it++) {
+    const t = 1 - it / iters;
     const dx = new Map<GNode, number>(), dy = new Map<GNode, number>();
     for (const v of nodes) { dx.set(v, 0); dy.set(v, 0); }
     for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
@@ -42,17 +41,58 @@ function layout(g: MemGraph): { nodes: GNode[]; edges: GEdge[]; box: string } {
       dx.set(e.a, dx.get(e.a)! - ddx * f); dy.set(e.a, dy.get(e.a)! - ddy * f);
       dx.set(e.b, dx.get(e.b)! + ddx * f); dy.set(e.b, dy.get(e.b)! + ddy * f);
     }
-    for (const v of nodes) {   // gravity keeps unconnected nodes on screen
-      const mx = dx.get(v)! - v.x * 0.02, my = dy.get(v)! - v.y * 0.02;
+    for (const v of nodes) {
+      const mx = dx.get(v)! - v.x * 0.05, my = dy.get(v)! - v.y * 0.05;
       const m = Math.max(Math.hypot(mx, my), 1), step = Math.min(m, 25 * t + 1);
       v.x += (mx / m) * step; v.y += (my / m) * step;
     }
   }
-  const xs = nodes.map(v => v.x), ys = nodes.map(v => v.y);
-  const pad = 80;
-  const x0 = Math.min(0, ...xs) - pad, y0 = Math.min(0, ...ys) - pad;
-  const w = Math.max(...xs, 0) - x0 + pad, h = Math.max(...ys, 0) - y0 + pad;
-  return { nodes, edges, box: `${x0} ${y0} ${w} ${h}` };
+  const cx = nodes.reduce((a, v) => a + v.x, 0) / n, cy = nodes.reduce((a, v) => a + v.y, 0) / n;
+  for (const v of nodes) { v.x -= cx; v.y -= cy; }
+}
+
+/** Lay out each connected group on its own, then pack the groups in rows (largest first) so that no
+ *  space is wasted between them; entities without links (when shown) fill a grid at the end. */
+function layout(g: MemGraph, linkedOnly: boolean): { nodes: GNode[]; edges: GEdge[]; box: Box; hidden: number } {
+  const linked = new Set(g.edges.flatMap(e => [e.source, e.target]));
+  const src = linkedOnly ? g.nodes.filter(x => linked.has(x.id)) : g.nodes;
+  const nodes: GNode[] = src.map(x => ({ ...x, x: 0, y: 0 }));
+  const byId = new Map(nodes.map(x => [x.id, x]));
+  const edges: GEdge[] = g.edges.filter(e => byId.has(e.source) && byId.has(e.target) && e.source !== e.target)
+    .map(e => ({ id: e.id, a: byId.get(e.source)!, b: byId.get(e.target)!, label: e.label }));
+  // connected groups (union-find)
+  const parent = new Map(nodes.map(v => [v, v]));
+  const root = (v: GNode): GNode => { while (parent.get(v) !== v) v = parent.get(v)!; return v; };
+  for (const e of edges) parent.set(root(e.a), root(e.b));
+  const groups = new Map<GNode, GNode[]>();
+  for (const v of nodes) { const r = root(v); groups.set(r, [...(groups.get(r) ?? []), v]); }
+  const comps = [...groups.values()].sort((x, y) => y.length - x.length);
+  const singles = comps.filter(c => c.length === 1).flat();
+  const blocks: { nodes: GNode[]; w: number; h: number }[] = [];
+  for (const c of comps.filter(c => c.length > 1)) {
+    const set = new Set(c);
+    force(c, edges.filter(e => set.has(e.a)));
+    const xs = c.map(v => v.x), ys = c.map(v => v.y), pad = 70;
+    const x0 = Math.min(...xs) - pad, y0 = Math.min(...ys) - pad;
+    for (const v of c) { v.x -= x0; v.y -= y0; }
+    blocks.push({ nodes: c, w: Math.max(...xs) - x0 + pad, h: Math.max(...ys) - y0 + pad });
+  }
+  if (singles.length) {   // a grid of unlinked entities
+    const cols = Math.ceil(Math.sqrt(singles.length * 1.6)), cw = 150, ch = 70;
+    singles.forEach((v, i) => { v.x = (i % cols) * cw + cw / 2; v.y = Math.floor(i / cols) * ch + ch / 2; });
+    blocks.push({ nodes: singles, w: cols * cw, h: Math.ceil(singles.length / cols) * ch });
+  }
+  // shelf packing, row width ~ the square root of the total area (a bit wider: screens are landscape)
+  const area = blocks.reduce((a, b) => a + b.w * b.h, 0);
+  const rowW = Math.max(Math.sqrt(area * 1.5), ...blocks.map(b => b.w));
+  let x = 0, y = 0, rowH = 0, W = 0;
+  for (const b of blocks) {
+    if (x > 0 && x + b.w > rowW) { x = 0; y += rowH; rowH = 0; }
+    for (const v of b.nodes) { v.x += x; v.y += y; }
+    x += b.w; rowH = Math.max(rowH, b.h); W = Math.max(W, x);
+  }
+  const H = y + rowH;
+  return { nodes, edges, box: { x: -20, y: -20, w: Math.max(W, 200) + 40, h: Math.max(H, 150) + 40 }, hidden: g.nodes.length - nodes.length };
 }
 
 @Component({
@@ -79,6 +119,9 @@ function layout(g: MemGraph): { nodes: GNode[]; edges: GEdge[]; box: string } {
           <span class="grow"></span>
           <button type="button" [disabled]="!s.enabled || busy()" (click)="rescan(false)" title="Read the messages not read yet">Read new messages</button>
           <button type="button" [disabled]="!s.enabled || busy()" (click)="rescan(true)" title="Read every chat again from the start">Re-read all history</button>
+          <a class="btn" href="/api/memory/export" download title="Download the memory as JSON (shared facts and your private ones)">⬇ Export</a>
+          <button type="button" [disabled]="busy()" (click)="file.click()" title="Merge a memory export into this one">⬆ Import</button>
+          <input #file type="file" accept=".json,application/json" hidden (change)="importFile(file)">
           @if (s.last_error) { <div class="meta err" style="flex-basis:100%">last error: {{ s.last_error }}</div> }
         </div>
       }
@@ -173,22 +216,41 @@ function layout(g: MemGraph): { nodes: GNode[]; edges: GEdge[]; box: string } {
         @if (graph(); as g) {
           @if (g.nodes.length) {
             <div class="card mgraph">
-              <svg [attr.viewBox]="g.box" role="img" aria-label="Graph of the entities and their relations">
+              <div class="row gtools">
+                <button type="button" class="mini" title="Zoom in" (click)="zoom(1 / 1.4)">＋</button>
+                <button type="button" class="mini" title="Zoom out" (click)="zoom(1.4)">－</button>
+                <button type="button" class="mini" title="Fit the whole graph" (click)="fit()">⤢ fit</button>
+                <label class="check meta"><input type="checkbox" [checked]="linkedOnly()" (change)="toggleLinked()"> only linked entities</label>
+                @if (g.hidden) { <span class="meta">{{ g.hidden }} without links hidden</span> }
+                <span class="grow"></span>
+                <input class="gfind" [(ngModel)]="find" (keydown.enter)="locate()" placeholder="find an entity…" aria-label="Find an entity" list="gnames">
+                <datalist id="gnames">@for (v of g.nodes; track v.id) { <option [value]="v.name"></option> }</datalist>
+                <button type="button" class="mini" (click)="locate()">go</button>
+              </div>
+              <svg #svg [attr.viewBox]="viewBox()" role="img" aria-label="Graph of the entities and their relations"
+                [class.panning]="panning()" (wheel)="onWheel($event, svg)" (pointerdown)="onDown($event)"
+                (pointermove)="onMove($event, svg)" (pointerup)="onUp()" (pointerleave)="onUp()">
                 @for (e of g.edges; track e.id) {
-                  <line [attr.x1]="e.a.x" [attr.y1]="e.a.y" [attr.x2]="e.b.x" [attr.y2]="e.b.y" class="gedge"></line>
-                  <text [attr.x]="(e.a.x + e.b.x) / 2" [attr.y]="(e.a.y + e.b.y) / 2 - 3" class="glabel">{{ e.label }}</text>
+                  <line [attr.x1]="e.a.x" [attr.y1]="e.a.y" [attr.x2]="e.b.x" [attr.y2]="e.b.y" class="gedge"
+                    [class.hot]="hot() === e.a.id || hot() === e.b.id" [attr.stroke-width]="1.5 * scale()"></line>
+                  @if (scale() < 1.2 || hot() === e.a.id || hot() === e.b.id) {
+                    <text [attr.x]="(e.a.x + e.b.x) / 2" [attr.y]="(e.a.y + e.b.y) / 2 - 3 * scale()" class="glabel"
+                      [attr.font-size]="10 * scale()">{{ e.label }}</text>
+                  }
                 }
                 @for (v of g.nodes; track v.id) {
-                  <g class="gnode" (click)="focus(v.name)" tabindex="0" (keydown.enter)="focus(v.name)">
-                    <title>{{ v.name }} ({{ v.kind }}) — {{ v.facts }} facts</title>
+                  <g class="gnode" [class.hot]="hot() === v.id" (click)="pick(v)" (mouseenter)="hot.set(v.id)" (mouseleave)="hot.set(0)"
+                    tabindex="0" (keydown.enter)="focus(v.name)">
+                    <title>{{ v.name }} ({{ v.kind }}) — {{ v.facts }} facts · click to see them</title>
                     <circle [attr.cx]="v.x" [attr.cy]="v.y" [attr.r]="6 + Math.min(v.facts, 12)" [attr.fill]="color(v.kind)"></circle>
-                    <text [attr.x]="v.x" [attr.y]="v.y + 20 + Math.min(v.facts, 12)" class="gname">{{ v.name }}</text>
+                    <text [attr.x]="v.x" [attr.y]="v.y + 6 + Math.min(v.facts, 12) + 13 * scale()" class="gname"
+                      [attr.font-size]="12 * scale()">{{ v.name }}</text>
                   </g>
                 }
               </svg>
               <div class="row meta">
                 @for (k of usedKinds(); track k) { <span><span class="dot" [style.background]="color(k)"></span> {{ k }}</span> }
-                <span class="grow"></span><span>click an entity to see its facts</span>
+                <span class="grow"></span><span>wheel or ＋/－ to zoom · drag to move · click an entity to see its facts</span>
               </div>
             </div>
           } @else { <div class="meta">nothing to draw yet</div> }
@@ -207,6 +269,18 @@ export class MemoryPage {
   kinds = signal<string[]>([]);
   loaded = signal(false);
   graph = signal<ReturnType<typeof layout> | null>(null);
+  private raw: MemGraph | null = null;
+  linkedOnly = signal(true);
+  view = signal<Box>({ x: 0, y: 0, w: 1, h: 1 });
+  viewBox = computed(() => { const v = this.view(); return `${v.x} ${v.y} ${v.w} ${v.h}`; });
+  /** Graph units per screen pixel: text and strokes are multiplied by it so they keep their size whatever the zoom. */
+  private px = signal({ w: 800, h: 560 });
+  scale = computed(() => { const v = this.view(), p = this.px(); return Math.max(v.w / p.w, v.h / p.h); });
+  hot = signal(0);
+  panning = signal(false);
+  find = '';
+  private drag: { x: number; y: number; moved: boolean } | null = null;
+  private dragged = false;
   usedKinds = computed(() => [...new Set((this.graph()?.nodes ?? []).map(n => n.kind))].sort());
   msg = signal<{ ok: boolean; text: string } | null>(null);
   busy = signal(false);
@@ -252,8 +326,105 @@ export class MemoryPage {
 
   async showGraph() {
     this.mode.set('graph');
-    try { this.graph.set(layout(await this.api.memoryGraph())); }
+    try { this.raw = await this.api.memoryGraph(); this.draw(); }
     catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+  }
+
+  private draw() {
+    if (!this.raw) return;
+    const g = layout(this.raw, this.linkedOnly());
+    this.graph.set(g);
+    this.view.set({ ...g.box });
+    setTimeout(() => this.measure());
+  }
+
+  private measure(svg?: Element | null) {
+    const el = svg ?? document.querySelector<Element>('.mgraph svg');
+    const r = el?.getBoundingClientRect();
+    if (r && r.width > 0 && (r.width !== this.px().w || r.height !== this.px().h)) this.px.set({ w: r.width, h: r.height });
+  }
+
+  toggleLinked() { this.linkedOnly.update(v => !v); this.draw(); }
+  fit() { const g = this.graph(); if (g) this.view.set({ ...g.box }); }
+
+  /** Zoom by `f` (<1 in, >1 out) around a point of the graph (default: the centre of the view). */
+  zoom(f: number, cx?: number, cy?: number) {
+    const v = this.view(), g = this.graph();
+    if (!g) return;
+    const w = Math.min(Math.max(v.w * f, 60), g.box.w * 4), k = w / v.w;
+    const px = cx ?? v.x + v.w / 2, py = cy ?? v.y + v.h / 2;
+    this.view.set({ x: px - (px - v.x) * k, y: py - (py - v.y) * k, w, h: v.h * k });
+  }
+
+  /** Graph coordinates of a mouse event (the SVG keeps the aspect ratio: xMidYMid meet). */
+  private point(ev: MouseEvent, svg: Element) {
+    this.measure(svg);
+    const r = svg.getBoundingClientRect(), v = this.view();
+    const s = Math.max(v.w / r.width, v.h / r.height);
+    return { x: v.x + v.w / 2 + (ev.clientX - r.left - r.width / 2) * s,
+             y: v.y + v.h / 2 + (ev.clientY - r.top - r.height / 2) * s, s };
+  }
+
+  onWheel(ev: WheelEvent, svg: Element) {
+    ev.preventDefault();
+    const p = this.point(ev, svg);
+    this.zoom(Math.exp(Math.sign(ev.deltaY) * Math.min(Math.abs(ev.deltaY), 120) / 300), p.x, p.y);
+  }
+
+  onDown(ev: PointerEvent) {
+    if (ev.button !== 0) return;
+    this.drag = { x: ev.clientX, y: ev.clientY, moved: false };
+    this.dragged = false;
+  }
+
+  onMove(ev: PointerEvent, svg: Element) {
+    const d = this.drag;
+    if (!d) return;
+    const dx = ev.clientX - d.x, dy = ev.clientY - d.y;
+    if (!d.moved && Math.hypot(dx, dy) < 4) return;   // a click, not a drag
+    if (!d.moved) { d.moved = true; this.panning.set(true); svg.setPointerCapture(ev.pointerId); }
+    const s = this.point(ev, svg).s, v = this.view();
+    this.view.set({ ...v, x: v.x - dx * s, y: v.y - dy * s });
+    d.x = ev.clientX; d.y = ev.clientY;
+  }
+
+  onUp() {
+    if (this.drag?.moved) this.dragged = true;
+    this.drag = null;
+    this.panning.set(false);
+  }
+
+  pick(v: GNode) {
+    if (this.dragged) { this.dragged = false; return; }   // end of a pan, not a click
+    this.focus(v.name);
+  }
+
+  /** Centre and zoom on the entity typed in the search box. */
+  locate() {
+    const g = this.graph(), q = this.find.trim().toLowerCase();
+    if (!g || !q) return;
+    const v = g.nodes.find(n => n.name.toLowerCase() === q) ?? g.nodes.find(n => n.name.toLowerCase().includes(q));
+    if (!v) {
+      const hidden = this.raw?.nodes.some(n => n.name.toLowerCase().includes(q));
+      this.msg.set({ ok: false, text: hidden ? `"${this.find}" has no links: untick "only linked entities"` : `"${this.find}" not found` });
+      return;
+    }
+    const w = Math.min(g.box.w, 500), h = w * g.box.h / g.box.w;
+    this.view.set({ x: v.x - w / 2, y: v.y - h / 2, w, h });
+    this.hot.set(v.id);
+  }
+
+  async importFile(input: HTMLInputElement) {
+    const f = input.files?.[0];
+    input.value = '';
+    if (!f) return;
+    if (!confirm(`Merge "${f.name}" into the memory? New facts are added, the ones already known are kept.`)) return;
+    return this.act('', async () => {
+      const r = await this.api.memoryImport(await f.text());
+      this.msg.set({ ok: true, text: `Imported ${r.facts} facts and ${r.entities} entities` +
+        (r.unchanged ? ` · ${r.unchanged} already known` : '') + (r.skipped ? ` · ${r.skipped} skipped` : '') });
+      if (this.mode() === 'graph') await this.showGraph();
+    });
   }
 
   focus(name: string) { this.q = name; this.kind = ''; this.scope = ''; this.mode.set('list'); this.load(); }

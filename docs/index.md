@@ -15,6 +15,7 @@ You ask in plain language ("which VMs are stopped?", "check the disk of docker-0
 - **Your choice of model**: local [Ollama](https://ollama.com) (restricted to loopback and private networks), NVIDIA's cloud API, any other OpenAI-compatible provider (OpenRouter, Groq, Gemini, Cerebras, Mistral, LM Studio, ...).
 - **A smart router** that exposes only the tools a request needs (Proxmox, Linux, or both), keeping prompts small.
 - **Everything configurable from the GUI**: providers, Proxmox credentials, SSH servers, limits. Changes are written to `.env`.
+- **Files and images**: attach logs, configs, PDF, Word files and screenshots to a message. See [User guide](user-guide.md#attaching-files-and-images).
 - **Long-term memory**: IPs, DNS, proxies, roles and services learned from the conversations (old ones included) and given to the model when a request mentions them. See [Memory](memory.md).
 - **Safety nets**: a cap on tool-call rounds per request, automatic restart of crashed MCP servers, a CSRF / DNS-rebinding guard.
 - **Light and dark themes**, chat history with search, copy as markdown, multi-architecture Docker image (`amd64`, `arm64`).

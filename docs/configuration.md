@@ -20,8 +20,22 @@ The page has five tabs.
 | **Cache lifetime** | Seconds an entry is kept (default 3600). Variable: `INFRACHAT_CACHE_TTL`. |
 | **Redis URL** | Optional. Empty = in-memory cache (lost on restart). With `redis://[:password@]host:6379/0` the cache is shared and persistent; if Redis is unreachable InfraChat falls back to memory without failing. The password is masked in the GUI. Variable: `INFRACHAT_REDIS_URL`. |
 | **Long-term memory** | Learn facts about the infrastructure from the conversations and give the relevant ones to the model. See [Memory](memory.md). Variable: `INFRACHAT_MEMORY` (`1`/`0`). |
-| **Memory model** | Provider and model that extract the facts; empty = the chat ones. Variables: `INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL`. |
+| **Memory given to the model per request** | At most this many facts and characters of memory in each request (default `60` / `6000`). Raise for large infrastructures and big-context models. Variables: `INFRACHAT_MEMORY_FACTS` (`1`-`1000`), `INFRACHAT_MEMORY_CHARS` (`500`-`200000`). |
+| **Conversation read per extraction call** | Long chats are read by the memory extractor in pieces of this many characters. Empty = automatic (`8000` with Ollama, `24000` otherwise). Variable: `INFRACHAT_MEMORY_CHUNK`. |
+| **Attached files: text given to the model per message** | Characters of attached files (logs, configs, PDF, Word) added to a message, shared among its files. Empty = automatic (`8000` with Ollama, `60000` otherwise). Variable: `INFRACHAT_ATTACH_CHARS`. |
 | **Allowed origins (reverse proxy)** | Browser origins accepted in addition to the one matching the `Host` header. See [Reverse proxy](reverse-proxy.md). Variable: `INFRACHAT_ALLOWED_ORIGINS`. |
+
+## Models
+
+Which model does what, chosen from the list of models each provider offers.
+
+| Card | What it does |
+|---|---|
+| **Chat** | Provider and model that answer the requests, the same choice as the sidebar. Applies at once to new messages; after a restart the chat starts again with the provider's default model (tab *LLM providers*). |
+| **Images** | Provider and model that read the images attached to a message (the chat model only receives text). *Automatic*: the chat model when its name says it sees images, otherwise the first vision model installed in Ollama (`qwen3-vl`, `gemma3`, `llava`…), otherwise the chat model. Variables: `INFRACHAT_VISION_PROVIDER`, `INFRACHAT_VISION_MODEL`. |
+| **Memory** | Provider and model that read the conversations and extract the facts for the [memory](memory.md); *same as the chat* by default. A local model keeps the text on your network but is slow on CPU; a cloud model is faster and more precise but receives the (masked) conversations. Variables: `INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL`. |
+
+If a provider's list cannot be loaded, the model is typed by hand. In *LLM providers* the **Model** fields suggest the provider's models as you type.
 
 ## Authentication
 
@@ -124,6 +138,8 @@ Defaults are in parentheses.
 | `INFRACHAT_ALLOWED_ORIGINS` | Extra accepted browser origins, comma-separated |
 | `INFRACHAT_MEMORY` | `1` long-term memory on, `0` off (`1`) |
 | `INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL` | Provider and model that extract facts (default: the chat ones) |
+| `INFRACHAT_VISION_PROVIDER`, `INFRACHAT_VISION_MODEL` | Model that reads attached images (empty = automatic, see *Models*) |
+| `INFRACHAT_ATTACH_CHARS` | Characters of attached files given to the model per message (`8000` with Ollama, `60000` otherwise) |
 | `INFRACHAT_MEMORY_CHUNK` | Characters of conversation per extraction call (`8000` with Ollama, whose default context is 4096 tokens; `24000` otherwise) |
 | `INFRACHAT_MCP_NETWORK` | Docker network for the MCP containers, e.g. `host` if the bridge NAT does not work |
 | `INFRACHAT_MCP_INIT_TIMEOUT` | Seconds to wait for an MCP to start, including the image pull (`300`) |

@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, effect, inject, output, s
 import { FormsModule } from '@angular/forms';
 import { ApiService, Config } from './api.service';
 
-type ConfigTab = 'mcp' | 'llm' | 'proxmox' | 'ssh' | 'general' | 'auth';
+type ConfigTab = 'mcp' | 'models' | 'llm' | 'proxmox' | 'ssh' | 'general' | 'auth';
 const TAB_KEY = 'infrachat_config_tab';
 interface ProviderDraft { api_key: string; model: string; base_url: string }
 const emptyServer = () => ({ label: '', host: '', port: '22', user: '', password: '', sudo_password: '', key_path: '', vmid: '', tags: '' });
@@ -44,6 +44,7 @@ export class ConfigPage {
   tabs: { id: ConfigTab; label: string }[] = [
     { id: 'general', label: 'General' },
     { id: 'mcp', label: 'MCP servers' },
+    { id: 'models', label: 'Models' },
     { id: 'llm', label: 'LLM providers' },
     { id: 'proxmox', label: 'Proxmox' },
     { id: 'ssh', label: 'SSH servers' },
@@ -53,10 +54,15 @@ export class ConfigPage {
   authForm = { enabled: true, url: '', base_dn: '', users_dn: '', bind_dn: '', bind_password: '', flavor: 'lldap', lldap_url: '',
     registration: true, session_minutes: '720' };
   settings = { max_tool_rounds: '', llm_timeout: '', allowed_origins: '', streaming: true, router_heuristic: true,
-    cache_enabled: true, cache_ttl: '', redis_url: '', memory_enabled: true, memory_provider: '', memory_model: '' };
+    cache_enabled: true, cache_ttl: '', redis_url: '', memory_enabled: true, memory_provider: '', memory_model: '', memory_facts: '', memory_chars: '', memory_chunk: '', attach_chars: '', vision_provider: '', vision_model: '' };
+
+  chat = { provider: '', model: '' };
+  private models = signal<Record<string, string[]>>({});
+  private loadingModels = new Set<string>();
 
   constructor() {
     this.load();
+    this.loadChat();
     effect(() => { try { localStorage.setItem(TAB_KEY, this.tab()); } catch { /* storage unavailable */ } });
   }
 
@@ -66,6 +72,63 @@ export class ConfigPage {
       if (this.tabs.some(x => x.id === t)) return t;
     } catch { /* noop */ }
     return 'general';
+  }
+
+  modelsOf(provider: string): string[] { return this.models()[provider] ?? []; }
+  withCurrent(list: string[], current: string): string[] { return !current || list.includes(current) ? list : [current, ...list]; }
+
+  /** Fetch the models of a provider once (the server caches the list for a minute). */
+  async loadModels(provider: string, force = false) {
+    if (!provider || (!force && (this.models()[provider] || this.loadingModels.has(provider)))) return;
+    this.loadingModels.add(provider);
+    try {
+      const r = await this.api.models(provider);
+      this.models.update(m => ({ ...m, [provider]: r.models }));
+    } catch { /* the field falls back to free text */ }
+    finally { this.loadingModels.delete(provider); }
+  }
+
+  private async loadChat() {
+    try {
+      const s = await this.api.status();
+      this.chat = { provider: s.provider, model: s.model };
+      this.models.update(m => ({ ...m, [s.provider]: s.models }));
+      this.loadModels(this.settings.memory_provider);
+      this.loadModels(this.settings.vision_provider);
+    } catch { /* noop */ }
+  }
+
+  async setChatProvider(p: string) {
+    this.busy.set(true); this.msg.set(null);
+    try {
+      const r = await this.api.setProvider(p);
+      this.chat = { provider: r.provider, model: r.model };
+      await this.loadModels(p, true);
+      this.msg.set({ ok: true, text: `Chat provider: ${r.provider} (${r.model})` });
+      this.changed.emit();
+    } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); await this.loadChat(); }
+    finally { this.busy.set(false); }
+  }
+
+  async setChatModel(m: string) {
+    this.busy.set(true); this.msg.set(null);
+    try {
+      await this.api.setModel(m);
+      this.chat = { ...this.chat, model: m };
+      this.msg.set({ ok: true, text: `Chat model: ${m}` });
+      this.changed.emit();
+    } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+    finally { this.busy.set(false); }
+  }
+
+  saveVisionModel() {
+    this.run('Image model saved', () => this.api.cfg('PUT', '/settings',
+      { vision_provider: this.settings.vision_provider, vision_model: this.settings.vision_model }));
+  }
+
+  saveMemoryModel() {
+    this.run('Memory model saved', () => this.api.cfg('PUT', '/settings',
+      { memory_provider: this.settings.memory_provider, memory_model: this.settings.memory_model }));
   }
 
   /** Tags in .env are separated by a comma or a semicolon. */
@@ -91,7 +154,14 @@ export class ConfigPage {
     this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), llm_timeout: String(c.settings.llm_timeout), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming,
       router_heuristic: c.settings.router_heuristic, cache_enabled: c.settings.cache.enabled,
       cache_ttl: String(c.settings.cache.ttl), redis_url: c.settings.cache.redis_url,
-      memory_enabled: c.settings.memory.enabled, memory_provider: c.settings.memory.provider, memory_model: c.settings.memory.model };
+      memory_enabled: c.settings.memory.enabled, memory_provider: c.settings.memory.provider, memory_model: c.settings.memory.model,
+      memory_facts: String(c.settings.memory.facts), memory_chars: String(c.settings.memory.chars),
+      memory_chunk: c.settings.memory.chunk, attach_chars: c.settings.attach.chars,
+      vision_provider: c.settings.vision.provider, vision_model: c.settings.vision.model };
+    if (this.chat.provider) {
+      this.loadModels(c.settings.memory.provider || this.chat.provider);
+      this.loadModels(c.settings.vision.provider || this.chat.provider);
+    }
   }
 
   /** Run a write, show the outcome and refresh the config + the sidebar. */

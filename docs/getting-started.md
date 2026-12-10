@@ -121,7 +121,9 @@ Your `.env` and the `infrachat-data` volume (chat history) are kept. Each releas
 
 If you build the image yourself from a clone of the repository: `git pull && docker compose up -d --build`.
 
-**Upgrading to 1.9.0:** the new [memory](memory.md) is on by default and, at the first start, reads the whole chat history in the background with the chat model. With a local model on CPU that can take hours and keeps Ollama busy (it pauses while someone chats). To pick a different model first, add `INFRACHAT_MEMORY=0` to `.env`, upgrade, choose the *Memory model* in *Configuration › General*, then turn the memory on there.
+**Upgrading to 1.9.0:** the new [memory](memory.md) is on by default and, at the first start, reads the whole chat history in the background with the chat model. With a local model on CPU that can take hours and keeps Ollama busy (it pauses while someone chats). To pick a different model first, add `INFRACHAT_MEMORY=0` to `.env`, upgrade, choose the memory model in *Configuration › Models* (in 1.9.0: *Configuration › General*), then turn the memory on in *General*.
+
+**Upgrading to 1.10.0:** to attach images, the model that reads them must see images. With Ollama install one, for example `ollama pull qwen3-vl:4b`, and *Configuration › Models › Images* picks it automatically. Text, PDF and Word attachments need nothing.
 
 ## Next steps
 

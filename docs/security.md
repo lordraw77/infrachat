@@ -12,7 +12,7 @@ InfraChat can **run commands on your servers and manage your Proxmox cluster**. 
 | **The model decides what to run** | The agent is told to ask before destructive operations, but that is a prompt, not a barrier. A model can ignore it. | Use **least-privilege** Proxmox tokens and SSH users, read-only where possible, and review tool calls. Start with a capable model. |
 | **Credentials in `.env`** | Passwords and tokens are stored in the file, including the directory service-account password. The Linux MCP container receives the whole file (`--env-file`). | Restrict its permissions, keep it out of version control (the repository's `.gitignore` already does), and prefer API tokens and SSH keys over passwords. |
 | **Secrets on the command line** | The MCP containers receive credentials as `docker run -e` arguments, which are visible in the host's process list and `docker inspect`. | Use a dedicated host. This is on the [roadmap](https://github.com/lordraw77/infrachat/blob/main/ROADMAP.md). |
-| **Cloud models** | A cloud provider receives your prompts and the **tool results** (host names, command output, logs). | Use Ollama on your own network for sensitive environments. The badge in the sidebar tells you which one is active. |
+| **Cloud models** | A cloud provider receives your prompts, the **tool results** (host names, command output, logs) and the text of **attached files** (and the images, when a cloud model reads them). | Use Ollama on your own network for sensitive environments. The badge in the sidebar tells you which one is active. |
 
 ## Built-in protections
 
@@ -22,6 +22,7 @@ InfraChat can **run commands on your servers and manage your Proxmox cluster**. 
 - **Origin check.** State-changing requests must come from the same origin as the page (CSRF and DNS-rebinding protection). See [Reverse proxy](reverse-proxy.md).
 - **Security headers**: a strict Content-Security-Policy, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and no framing.
 - **Secrets are write-only in the GUI**: they are never sent back to the browser.
+- **Attachments** are checked by their content (images must really be PNG/JPEG/GIF/WebP), limited in number and size, stored per chat and served only to the chat's owner; files other than images are always downloaded, never displayed by the browser.
 - **Tool-call limit** per request, so a looping model cannot run forever.
 - **Input validation** on the configuration API (image names, ports, origins, provider names).
 

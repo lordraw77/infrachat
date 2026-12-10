@@ -40,7 +40,15 @@ GENERIC_SUBJECTS = {"vm", "vms", "host", "hosts", "server", "servers", "node", "
                     "disk", "disks", "cluster node", "the server", "the host", "the vm", "unknown", "n/a", "none", ""}
 # Attributes that describe a moment, not the infrastructure.
 TRANSIENT = re.compile(r"(^|_)(state|status|uptime|load|load_avg|cpu_percent|usage|free|used|running|pid|progress|"
-                       r"last_seen|current_time|temperature)$|^(free|used)_")
+                       r"last_seen|current_time|temperature|avail|available)$|^(free|used|avail|available)_")
+# Different spellings of the same attribute, so one entity does not end up with both `ip` and `ip_address`.
+ATTRIBUTE_ALIASES = {"ip_address": "ip", "ipaddress": "ip", "ip_addr": "ip", "ipv4": "ip", "ipv4_address": "ip",
+                     "address_ip": "ip", "vm_id": "vmid", "ct_id": "vmid", "ctid": "vmid", "container_id": "vmid",
+                     "proxmox_node": "node", "host_node": "node", "pve_node": "node", "node_name": "node",
+                     "operating_system": "os", "os_name": "os", "dns": "dns_servers", "dns_server": "dns_servers",
+                     "nameservers": "dns_servers", "nameserver": "dns_servers", "default_gateway": "gateway",
+                     "gw": "gateway", "fqdn": "hostname", "host_name": "hostname"}
+EXPORT_FORMAT = "infrachat-memory"
 MAX_INJECT_FACTS = 60
 MAX_INJECT_CHARS = 6000
 
@@ -134,7 +142,7 @@ class Memory:
     def _entity(self, c: sqlite3.Connection, name: str, kind: str = "") -> int:
         name = _clean(name, 120) or GLOBAL
         key = norm(name)
-        kind = kind if kind in KINDS else ""
+        kind = GLOBAL if key == GLOBAL else (kind if kind in KINDS else "")
         row = c.execute("SELECT id, kind FROM entities WHERE key=?", (key,)).fetchone()
         if row is None:   # maybe a known alias
             for r in c.execute("SELECT id, kind, aliases FROM entities"):
@@ -190,6 +198,7 @@ class Memory:
         `single`: the attribute has one value per entity (ip, os, dns_servers...), so a different value
         replaces the old one; otherwise (services, ports...) each value is its own fact."""
         attribute = re.sub(r"[^a-z0-9_.-]+", "_", _clean(attribute, 60).lower()).strip("_")
+        attribute = ATTRIBUTE_ALIASES.get(attribute, attribute)
         value, statement = _clean(value, 500), _clean(statement, 400)
         if not attribute or not value:
             return {"action": "skipped", "reason": "attribute and value are required"}
@@ -361,7 +370,8 @@ class Memory:
                            for e in self.q("SELECT id, key, aliases FROM entities")]
         return self._names
 
-    def relevant(self, user: str, text: str) -> list[dict]:
+    def relevant(self, user: str, text: str, max_facts: int = MAX_INJECT_FACTS, max_chars: int = MAX_INJECT_CHARS,
+                 info: Optional[dict] = None) -> list[dict]:
         """Facts to put in the prompt for a request: the `infrastructure` facts, the facts of every entity
         named in `text` (by name, alias, or a value such as its IP) and the facts of their direct neighbours."""
         low = f" {text.lower()} "
@@ -395,10 +405,12 @@ class Memory:
         out, size = [], 0
         for r in picked:
             line = len(r["statement"]) + len(r["value"]) + 30
-            if len(out) >= MAX_INJECT_FACTS or size + line > MAX_INJECT_CHARS:
+            if len(out) >= max_facts or size + line > max_chars:
                 break
             out.append({"entity": r["entity"], **_public_fact(r)})
             size += line
+        if info is not None:
+            info["available"] = len(picked)   # relevant facts, also those left out by the limits
         return out
 
     def known_names(self, limit: int = 300) -> list[str]:
@@ -429,6 +441,82 @@ class Memory:
 
     def forget_scans(self) -> None:
         self._write(lambda c: c.execute("DELETE FROM scans"))
+
+    # ── export / import ────────────────────────────────────────────────────
+    def export(self, user: str) -> dict:
+        """Everything `user` can see (shared facts + their private ones) and the scan bookkeeping, as plain data."""
+        where, args = self._visible(user)
+        facts = self.q(f"SELECT f.*, e.name AS entity, t.name AS target FROM facts f JOIN entities e ON e.id=f.entity_id "
+                       f"LEFT JOIN entities t ON t.id=f.target_id WHERE {where} ORDER BY e.key, f.attribute, f.id", args)
+        used = {r["entity_id"] for r in facts} | {r["target_id"] for r in facts if r["target_id"]}
+        ents = [{"name": e["name"], "kind": e["kind"], "aliases": json.loads(e["aliases"] or "[]")}
+                for e in self.q("SELECT * FROM entities ORDER BY key") if e["id"] in used]
+        cols = ("attribute", "value", "statement", "confidence", "source", "chat", "author", "previous",
+                "created", "updated", "seen")
+        return {"format": EXPORT_FORMAT, "version": 1, "exported": time.time(), "entities": ents,
+                "facts": [{"entity": r["entity"], "target": r["target"], "private": r["scope"] == "private",
+                           **{k: r[k] for k in cols}} for r in facts],
+                "scans": [dict(r) for r in self.q("SELECT chat, msgs, at, facts FROM scans WHERE error=''")]}
+
+    def import_(self, data: dict, user: str) -> dict:
+        """Merge an export. Entities are matched by name or alias; a fact already present (same entity, attribute and
+        value) is kept as it is. Private facts become private to `user`. Returns the counts."""
+        if not isinstance(data, dict) or data.get("format") != EXPORT_FORMAT:
+            raise ValueError("unknown format")
+        ents, facts, scans = data.get("entities") or [], data.get("facts") or [], data.get("scans") or []
+        if not all(isinstance(x, list) for x in (ents, facts, scans)):
+            raise ValueError("entities, facts and scans must be lists")
+        out = {"entities": 0, "facts": 0, "unchanged": 0, "skipped": 0, "scans": 0}
+
+        def fn(c: sqlite3.Connection) -> None:
+            before = c.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+            for e in ents:
+                if not isinstance(e, dict) or not _clean(str(e.get("name", "")), 120):
+                    continue
+                eid = self._entity(c, str(e["name"]), str(e.get("kind", "")))
+                row = c.execute("SELECT aliases FROM entities WHERE id=?", (eid,)).fetchone()
+                have = json.loads(row["aliases"] or "[]")
+                extra = [a for a in (e.get("aliases") or []) if isinstance(a, str) and _clean(a, 120)
+                         and norm(a) not in {norm(x) for x in have}]
+                if extra:
+                    c.execute("UPDATE entities SET aliases=? WHERE id=?", (json.dumps(have + extra), eid))
+            now = time.time()
+            for f in facts:
+                if not isinstance(f, dict):
+                    out["skipped"] += 1
+                    continue
+                attribute = re.sub(r"[^a-z0-9_.-]+", "_", _clean(str(f.get("attribute", "")), 60).lower()).strip("_")
+                value, statement = _clean(str(f.get("value", "")), 500), _clean(str(f.get("statement", "")), 400)
+                if not attribute or not value or looks_secret(value, statement):
+                    out["skipped"] += 1
+                    continue
+                scope, owner = ("private", user) if f.get("private") else ("shared", "")
+                eid = self._entity(c, str(f.get("entity", "")))
+                tid = self._entity(c, str(f["target"])) if _clean(str(f.get("target") or ""), 120) else None
+                if c.execute("SELECT 1 FROM facts WHERE entity_id=? AND attribute=? AND lower(value)=lower(?) "
+                             "AND scope=? AND owner=?", (eid, attribute, value, scope, owner)).fetchone():
+                    out["unchanged"] += 1
+                    continue
+                c.execute("INSERT INTO facts(entity_id, attribute, value, target_id, statement, scope, owner, confidence, "
+                          "source, chat, author, previous, created, updated, seen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (eid, attribute, value, tid if tid != eid else None,
+                           statement or f"{_clean(str(f.get('entity', '')), 120) or GLOBAL} {attribute.replace('_', ' ')}: {value}",
+                           scope, owner, max(0.0, min(1.0, _num(f.get("confidence"), 0.8))),
+                           str(f.get("source") or "import")[:20], str(f.get("chat") or "")[:100],
+                           str(f.get("author") or "")[:100], _clean(str(f.get("previous") or ""), 500),
+                           _num(f.get("created"), now), _num(f.get("updated"), now), int(_num(f.get("seen"), 1))))
+                out["facts"] += 1
+            for sc in scans:   # chats moved along with the memory need not be read again
+                if isinstance(sc, dict) and str(sc.get("chat", "")).strip():
+                    c.execute("INSERT INTO scans(chat, msgs, at, facts, error) VALUES (?,?,?,?,'') "
+                              "ON CONFLICT(chat) DO UPDATE SET msgs=max(scans.msgs, excluded.msgs)",
+                              (str(sc["chat"])[:100], int(_num(sc.get("msgs"), 0)), _num(sc.get("at"), now),
+                               int(_num(sc.get("facts"), 0))))
+                    out["scans"] += 1
+            out["entities"] = c.execute("SELECT COUNT(*) FROM entities").fetchone()[0] - before
+
+        self._write(fn)
+        return out
 
 
 def _public_fact(r: sqlite3.Row) -> dict:
@@ -584,6 +672,10 @@ def chunks(blocks: list[str], size: int) -> list[str]:
     return out
 
 
+RETRY_PROMPT = ('That was not valid JSON. Answer again with ONLY the JSON object {"facts": [...]} as described '
+                '(use {"facts": []} if there is nothing to remember): no prose, no code fence.')
+
+
 def parse_facts(text: str) -> list[dict]:
     """The list of facts in a model answer (JSON, possibly wrapped in prose or a code fence)."""
     text = (text or "").strip()
@@ -684,12 +776,22 @@ class Learner:
                 time.sleep(2)
             prompt = EXTRACT_PROMPT.format(known=", ".join(self.mem.known_names(100)) or "(none yet)", transcript=part)
             t0 = time.monotonic()
-            resp = llm.chat.completions.create(model=model, messages=[{"role": "user", "content": prompt}],
+            messages = [{"role": "user", "content": prompt}]
+            resp = llm.chat.completions.create(model=model, messages=messages,
                                                temperature=0, timeout=self.timeout(), **self.extra())
             if len(parts) > 1:
                 self.log(f"memory: chat {chat} part {i}/{len(parts)} read in {time.monotonic() - t0:.0f}s")
-            text = resp.choices[0].message.content if resp.choices else ""
-            for f in parse_facts(text or ""):
+            text = (resp.choices[0].message.content if resp.choices else "") or ""
+            try:
+                facts = parse_facts(text)
+            except ValueError:   # small models sometimes answer in prose: ask once more for the JSON only
+                self.log(f"memory: chat {chat} part {i}/{len(parts)} not JSON, asking again")
+                messages += [{"role": "assistant", "content": text[-4000:]},
+                             {"role": "user", "content": RETRY_PROMPT}]
+                resp = llm.chat.completions.create(model=model, messages=messages,
+                                                   temperature=0, timeout=self.timeout(), **self.extra())
+                facts = parse_facts((resp.choices[0].message.content if resp.choices else "") or "")
+            for f in facts:
                 r = self.mem.save(str(f.get("subject", "")), str(f.get("attribute", "")), str(f.get("value", "")),
                                   statement=str(f.get("statement", "")), kind=str(f.get("kind", "")),
                                   related=str(f.get("related", "") or ""), related_kind=str(f.get("related_kind", "") or ""),

@@ -36,6 +36,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.10.0:** files and images in the chat (text, PDF, Word, screenshots read by a vision model); Models tab; memory export/import, a navigable graph, configurable memory size, the facts used shown in the chat.
 - **1.9.0:** long-term memory of infrastructure facts learned from the chats (history included), shared or private, with a graph view.
 - **1.8.0:** every tool call shows what it is for; senior SRE system prompt.
 - **1.7.0:** search in the chat history; copy an answer or the whole chat as markdown.

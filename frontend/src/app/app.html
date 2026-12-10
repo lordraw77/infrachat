@@ -99,7 +99,19 @@
   <div id="log" #log (scroll)="onScroll()">
     @for (i of items(); track $index) {
       @switch (i.kind) {
-        @case ('user') { <div class="msg user" [attr.data-i]="$index">{{ i.text }}</div> }
+        @case ('user') { <div class="msg user" [attr.data-i]="$index">{{ i.text }}
+          @if (i.files?.length) {
+            <div class="files">
+              @for (f of i.files; track f.id) {
+                @if (f.kind === 'image') {
+                  <a [href]="fileUrl(f)" target="_blank" rel="noopener" [title]="f.name"><img class="thumb" [src]="fileUrl(f)" [alt]="f.name" loading="lazy"></a>
+                } @else {
+                  <a class="fchip" [href]="fileUrl(f)" [title]="'Download ' + f.name">{{ fileIcon(f.kind) }} {{ f.name }} <span class="meta">{{ sizeLabel(f.size) }}</span></a>
+                }
+              }
+            </div>
+          }
+        </div> }
         @case ('bot') { <div class="msg bot" [attr.data-i]="$index"><div [innerHTML]="i.html"></div>
           <div class="copies">
             <button type="button" class="copy" (click)="copyAnswer(i, $index)" title="Copy this answer as markdown">{{ copied() === 'a' + $index ? '✓ copied' : '⧉ copy answer' }}</button>
@@ -107,6 +119,20 @@
           </div></div> }
         @case ('err') { <div class="msg bot err" [attr.data-i]="$index">{{ i.text }}</div> }
         @case ('meta') { <div class="meta">{{ i.text }}</div> }
+        @case ('memory') {
+          <details class="memused">
+            <summary class="meta">{{ i.text }}</summary>
+            <table class="kv mono">
+              @for (g of i.facts; track g.entity) {
+                @for (f of g.items; track f.id; let first = $first) {
+                  <tr><td>{{ first ? g.entity : '' }}</td><td>{{ f.attribute }}</td>
+                    <td>{{ f.value }}@if (f.private) { <span title="private: only you see it"> 🔒</span> }</td></tr>
+                }
+              }
+            </table>
+            <button type="button" class="mini" (click)="view.set('memory')">open the Memory page</button>
+          </details>
+        }
         @case ('step') {
           <div class="step" [class.fail]="i.failed">
             <details>
@@ -141,10 +167,25 @@
   }
   </div>
 
-  <form (submit)="$event.preventDefault(); submit()">
+  @if (uploads().length) {
+    <div class="uploads">
+      @for (u of uploads(); track $index) {
+        <span class="fchip">
+          @if (u.preview) { <img class="mini-thumb" [src]="u.preview" alt=""> } @else { {{ fileIcon(u.name.toLowerCase().endsWith('.pdf') ? 'pdf' : u.name.toLowerCase().endsWith('.docx') ? 'docx' : 'text') }} }
+          {{ u.name }} <span class="meta">{{ sizeLabel(u.size) }}</span>
+          <button type="button" class="x" [attr.aria-label]="'Remove ' + u.name" (click)="removeUpload($index)">✕</button>
+        </span>
+      }
+    </div>
+  }
+  <form (submit)="$event.preventDefault(); submit()" [class.drop]="dragging()"
+    (dragover)="onDragOver($event)" (dragleave)="dragging.set(false)" (drop)="onDrop($event)">
+    <button type="button" class="attach" [disabled]="busy()" (click)="picker.click()"
+      title="Attach files or images (or paste / drop them here)" aria-label="Attach files">📎</button>
+    <input #picker type="file" multiple hidden (change)="addFiles(picker.files); picker.value = ''">
     <textarea #input rows="1" [disabled]="busy()" autofocus
-      placeholder="Type your request… (Enter = send, Shift+Enter = new line)"
-      (input)="onInput($event)" (keydown)="onKey($event)"></textarea>
+      placeholder="Type your request… (Enter = send, Shift+Enter = new line, 📎 / paste / drop to attach)"
+      (input)="onInput($event)" (keydown)="onKey($event)" (paste)="onPaste($event)"></textarea>
     @if (busy()) {
       <button type="button" class="stop" [disabled]="stopping()" (click)="stop()">⏹ Stop</button>
     } @else {

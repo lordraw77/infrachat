@@ -64,7 +64,9 @@ All routes are under `/api`. Write requests need a matching `Origin` (see [Rever
 | --- | --- |
 | `GET /status` | Version, provider, model(s), MCPs and their tools, SSH servers |
 | `POST /provider`, `POST /model` | Switch provider or model (refused while a request runs) |
-| `POST /chat` | Send a message `{message, session}`; streams events |
+| `GET /models?provider=` | Models offered by any configured provider (cached 60 s), for the pickers in *Configuration › Models* |
+| `POST /chat` | Send a message `{message, session, attachments?: [{name, type, data (base64)}]}`; streams events |
+| `GET /chats/{id}/files/{file}` | A file attached to the chat (images inline, other files as a download) |
 | `POST /stop` | Stop your running request `{session}` |
 | `GET /auth/config`, `GET /auth/me`, `POST /auth/login`, `POST /auth/logout`, `POST /auth/register` | Sign-in state and session |
 | `PUT /auth/profile`, `POST /auth/password` | Your profile and password |
@@ -82,6 +84,7 @@ All routes are under `/api`. Write requests need a matching `Origin` (see [Rever
 | `POST /memory/facts`, `PUT`/`DELETE /memory/facts/{id}` | Add, edit (also `private`), delete a fact |
 | `PUT`/`DELETE /memory/entities/{id}` | Rename an entity, change kind or aliases, delete it with its facts |
 | `POST /memory/rescan` | Read the history again: `{all: false}` the new messages, `{all: true}` everything |
+| `GET /memory/export`, `POST /memory/import` | Download the memory as JSON (shared facts, the caller's private ones, entities, chats read); merge such a file |
 
 Chat requests of different users run concurrently (one per chat). A configuration change needs the agent idle: it is refused with `409` while any request runs, and new requests are refused while it is applied.
 

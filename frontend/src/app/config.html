@@ -45,6 +45,77 @@
     </div>
 
     }
+    @case ('models') {
+    <h2>Models</h2>
+    <div class="card">
+      <div class="row"><strong>Chat</strong><span class="meta">answers the requests · applies now to new messages</span></div>
+      <div class="grid">
+        <label>Provider
+          <select [ngModel]="chat.provider" (ngModelChange)="setChatProvider($event)" [disabled]="busy()">
+            @for (p of c.settings.memory.providers; track p) { <option [value]="p">{{ p }}</option> }
+          </select></label>
+        <label>Model
+          <select [ngModel]="chat.model" (ngModelChange)="setChatModel($event)" [disabled]="busy() || !modelsOf(chat.provider).length">
+            @for (m of withCurrent(modelsOf(chat.provider), chat.model); track m) { <option [value]="m">{{ m }}</option> }
+          </select></label>
+      </div>
+      <p class="meta">The model used after a restart is the provider's default model (tab LLM providers).</p>
+    </div>
+
+    <div class="card">
+      <div class="row"><strong>Images</strong><span class="meta">reads the images attached to a message</span></div>
+      <div class="grid">
+        <label>Provider
+          <select [(ngModel)]="settings.vision_provider" (ngModelChange)="settings.vision_model = ''; loadModels($event || chat.provider)">
+            <option value="">automatic</option>
+            @for (p of c.settings.memory.providers; track p) { <option [value]="p">{{ p }}</option> }
+          </select></label>
+        <label>Model
+          @if (modelsOf(settings.vision_provider || chat.provider).length) {
+            <select [(ngModel)]="settings.vision_model">
+              <option value="">{{ settings.vision_provider ? 'provider default' : 'automatic (now: ' + c.settings.vision.auto + ')' }}</option>
+              @for (m of withCurrent(modelsOf(settings.vision_provider || chat.provider), settings.vision_model); track m) {
+                <option [value]="m">{{ m }}</option> }
+            </select>
+          } @else {
+            <input [(ngModel)]="settings.vision_model" placeholder="model name (the list could not be loaded)">
+          }</label>
+        <button type="button" class="primary" [disabled]="busy()" (click)="saveVisionModel()">Save</button>
+      </div>
+      <p class="meta">The chat model only receives text: an attached image is first read by this model, which transcribes
+        its text (errors, logs, configuration, tables) and describes it. It must be able to see images
+        (Ollama: <span class="mono">qwen3-vl</span>, <span class="mono">gemma3</span>, <span class="mono">llava</span>…).
+        <b>Automatic</b> uses the chat model if its name says it sees images, otherwise the first vision model installed in Ollama.
+        Text files, PDF and Word files need no model: their text is added to the message.</p>
+    </div>
+
+    <div class="card">
+      <div class="row"><strong>Memory</strong>
+        <span class="badge" [class.local]="settings.memory_enabled">{{ settings.memory_enabled ? 'on' : 'off' }}</span>
+        <span class="meta">reads the conversations and extracts the facts to remember</span></div>
+      <div class="grid">
+        <label>Provider
+          <select [(ngModel)]="settings.memory_provider" (ngModelChange)="settings.memory_model = ''; loadModels($event || chat.provider)">
+            <option value="">same as the chat ({{ chat.provider }})</option>
+            @for (p of c.settings.memory.providers; track p) { <option [value]="p">{{ p }}</option> }
+          </select></label>
+        <label>Model
+          @if (modelsOf(settings.memory_provider || chat.provider).length) {
+            <select [(ngModel)]="settings.memory_model">
+              <option value="">{{ settings.memory_provider ? 'provider default' : 'same as the chat (' + chat.model + ')' }}</option>
+              @for (m of withCurrent(modelsOf(settings.memory_provider || chat.provider), settings.memory_model); track m) {
+                <option [value]="m">{{ m }}</option> }
+            </select>
+          } @else {
+            <input [(ngModel)]="settings.memory_model" placeholder="model name (the list could not be loaded)">
+          }</label>
+        <button type="button" class="primary" [disabled]="busy()" (click)="saveMemoryModel()">Save</button>
+      </div>
+      <p class="meta">Reading the whole history the first time costs one call per chat (more for long ones). A local
+        model keeps the conversations on your network but is slow on CPU; a cloud model is faster and more precise
+        but receives the conversation text (secrets are masked). Turn the memory on or off in General.</p>
+    </div>
+    }
     @case ('llm') {
     <h2>LLM providers</h2>
     <div class="card">
@@ -53,7 +124,8 @@
         <span class="meta">local host / private LAN only</span></div>
       <div class="grid">
         <label>Host<input [(ngModel)]="ollama.host" placeholder="http://192.168.0.10:11434"></label>
-        <label>Default model<input [(ngModel)]="ollama.model" placeholder="(from .env)"></label>
+        <label>Default model<input [(ngModel)]="ollama.model" placeholder="(from .env)" list="models-ollama" (focus)="loadModels('ollama')"></label>
+        <datalist id="models-ollama">@for (m of modelsOf('ollama'); track m) { <option [value]="m"></option> }</datalist>
         <button type="button" class="primary" [disabled]="busy()" (click)="saveOllama()">Save</button>
       </div>
     </div>
@@ -68,7 +140,9 @@
         <div class="grid">
           <label>API key<input type="password" autocomplete="new-password" [(ngModel)]="pdraft[p.name].api_key"
             [placeholder]="p.key_set ? '•••••••• (unchanged)' : 'paste the key'"></label>
-          <label>Model<input [(ngModel)]="pdraft[p.name].model" [placeholder]="p.default_model || 'model'"></label>
+          <label>Model<input [(ngModel)]="pdraft[p.name].model" [placeholder]="p.default_model || 'model'"
+            [attr.list]="'models-' + p.name" (focus)="p.key_set && loadModels(p.name)"></label>
+          <datalist [id]="'models-' + p.name">@for (m of modelsOf(p.name); track m) { <option [value]="m"></option> }</datalist>
           @if (p.custom) { <label>Base URL<input [(ngModel)]="pdraft[p.name].base_url"></label> }
           <button type="button" class="primary" [disabled]="busy()" (click)="saveProvider(p.name)">Save</button>
           @if (p.key_set || p.custom) {
@@ -228,19 +302,38 @@
       </div>
       @if (settings.memory_enabled) {
       <div class="field">
-        <label for="s-memprov">Memory model</label>
+        <label>Memory given to the model per request (at most)</label>
         <div class="row">
-          <select id="s-memprov" [(ngModel)]="settings.memory_provider" aria-label="Provider used to extract facts">
-            <option value="">same provider as the chat</option>
-            @for (p of c.settings.memory.providers; track p) { <option [value]="p">{{ p }}</option> }
-          </select>
-          <input class="grow" [(ngModel)]="settings.memory_model" placeholder="model (empty: the provider's default / the chat model)"
-            aria-label="Model used to extract facts">
+          <input type="number" min="1" max="1000" [(ngModel)]="settings.memory_facts" aria-label="Facts per request" style="width:110px"> <span class="meta">facts ·</span>
+          <input type="number" min="500" max="200000" step="500" [(ngModel)]="settings.memory_chars" aria-label="Characters per request" style="width:130px"> <span class="meta">characters</span>
         </div>
-        <p class="meta">Model that reads the conversations to extract facts. Reading the whole history the first time
-          costs one call per chat (more for long ones): a cheaper or local model is usually good enough.</p>
+        <p class="meta">Which facts: the general ones, those of the hosts, VMs and services named in the request and of
+          their neighbours in the graph; when there are more than fit, the general ones and the named entities come first.
+          Raise the limits for large infrastructures and models with a big context; keep them low with small local models
+          (Ollama's default context is 4096 tokens, about 12 000 characters for everything). Default
+          {{ c.settings.memory.default_facts }} facts / {{ c.settings.memory.default_chars }} characters. In the chat, the
+          line 🧠 says how many were given and how many were left out.</p>
+      </div>
+      <div class="field">
+        <label>Conversation read per extraction call</label>
+        <div class="row"><input type="number" min="2000" max="500000" step="1000" [(ngModel)]="settings.memory_chunk"
+          [placeholder]="'automatic (' + c.settings.memory.chunk_now + ')'" aria-label="Characters per extraction call" style="width:170px">
+          <span class="meta">characters</span></div>
+        <p class="meta">Long chats are read in pieces of this size. Empty = automatic: 8000 with Ollama (fits its default
+          4096-token context), 24000 with cloud models. Bigger pieces mean fewer calls but need a model with a bigger context.</p>
+        <p class="meta">The model that extracts the facts is chosen in
+          <a href="#" (click)="$event.preventDefault(); tab.set('models')">Models</a>.</p>
       </div>
       }
+      <div class="field">
+        <label>Attached files: text given to the model per message</label>
+        <div class="row"><input type="number" min="1000" max="1000000" step="1000" [(ngModel)]="settings.attach_chars"
+          [placeholder]="'automatic (' + c.settings.attach.chars_now + ')'" aria-label="Characters of attached files per message" style="width:170px">
+          <span class="meta">characters</span></div>
+        <p class="meta">Text of the attached logs, configurations, PDF and Word files, shared among the files of a message;
+          a longer file keeps its beginning and its end. Empty = automatic: 8000 with Ollama, 60000 with cloud models.
+          The model that reads images is chosen in <a href="#" (click)="$event.preventDefault(); tab.set('models')">Models</a>.</p>
+      </div>
       <div class="row">
         <button type="button" class="primary" [disabled]="busy()" (click)="saveSettings()">Save</button>
       </div>

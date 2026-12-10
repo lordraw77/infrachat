@@ -31,6 +31,15 @@ Type a request at the bottom and press **Enter** (Shift+Enter for a new line). E
 
 InfraChat first decides whether the request needs Proxmox, Linux or both, and gives the model only those tools. Short follow-ups such as *"now restart it"* work because the router also looks at your recent messages and the tools used just before.
 
+## Attaching files and images
+
+Click **📎** next to the message box, **paste** a screenshot with Ctrl+V, or **drop** files on the box. Up to 10 files per message, 20 MB each; the chips above the box show what will be sent (✕ removes one). You can send files without typing anything, but a question gives the model, and the image reader, something to look for.
+
+- **Images** (PNG, JPEG, GIF, WebP): screenshots of a terminal, an error page, a dashboard, a photo of a screen. The chat model only receives text, so each image is first read by a model that can see images: it transcribes the text in it (errors, logs, configuration, tables) and describes the rest. The model is chosen in *Configuration › Models › Images*; *automatic* finds one installed in Ollama (`qwen3-vl`, `gemma3`, `llava`…). Big images are shrunk to 1600 pixels before they are sent.
+- **Text files** (logs, configurations, YAML/JSON, CSV, scripts, unit files…), **PDF** and **Word (.docx)**: their text is added to the message. A long file keeps its beginning and its end (where the errors usually are); how much fits depends on the model (`INFRACHAT_ATTACH_CHARS`, 8000 characters per message with Ollama, 60 000 with cloud models). A scanned PDF has no text: attach its pages as images.
+
+A line under your message says how each file was read (*🖼 error.png read by qwen3-vl:4b in 14s*, *📄 nginx.conf: 1,240 characters*) or why it could not be. The files stay with the chat: images are shown in the conversation, other files can be downloaded again; deleting the chat deletes them.
+
 ## Watching it work
 
 ![Streaming an answer](assets/screenshots/chat-streaming.png)

@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
-import { ApiService, AuthConfig, ChatEvent, ChatInfo, Status, User } from './api.service';
+import { ApiService, AuthConfig, ChatEvent, ChatFile, ChatInfo, MemUsed, Status, Upload, User } from './api.service';
 import { md } from './markdown';
 import { ConfigPage } from './config';
 import { LoginPage } from './login';
@@ -9,8 +9,10 @@ import { AuditPage } from './audit';
 import { MemoryPage } from './memory';
 
 interface Item {
-  kind: 'user' | 'bot' | 'err' | 'step' | 'meta';
+  kind: 'user' | 'bot' | 'err' | 'step' | 'meta' | 'memory';
   text?: string;   // user/err text, or the markdown source of an answer
+  files?: ChatFile[];   // user: attached files
+  facts?: { entity: string; items: MemUsed[] }[];   // memory: the facts given to the model, by entity
   html?: string;
   // step
   id?: string;
@@ -23,6 +25,40 @@ interface Item {
   failed?: boolean;
   done?: boolean;
 }
+
+const MAX_FILES = 10;
+const MAX_FILE_MB = 20;
+const IMAGE_MAX_SIDE = 1600;   // vision models work on ~1–2 Mpixel anyway: smaller uploads, faster reading
+
+function readAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((ok, ko) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result));
+    r.onerror = () => ko(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
+/** Shrink a big image (keeping PNG for screenshots, whose text must stay sharp). */
+async function shrink(file: File): Promise<Blob> {
+  if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return file;
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) return file;
+  const k = Math.min(1, IMAGE_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  if (k === 1 && file.size < 3_000_000) { bmp.close(); return file; }
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+  const out = await new Promise<Blob | null>(ok => c.toBlob(ok, type, 0.9));
+  if (out && type === 'image/png' && out.size > 4_000_000)
+    return (await new Promise<Blob | null>(ok => c.toBlob(ok, 'image/jpeg', 0.9))) ?? file;
+  return out ?? file;
+}
+
+export function fileIcon(kind: string) { return kind === 'image' ? '🖼' : kind === 'pdf' ? '📕' : kind === 'docx' ? '📘' : '📄'; }
+function sizeLabel(n: number) { return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
 
 type Theme = 'auto' | 'light' | 'dark';
 const THEMES: Theme[] = ['auto', 'light', 'dark'];
@@ -81,6 +117,10 @@ export class App {
   stopping = computed(() => this.cur().stopping());
   liveHtml = computed(() => (this.live() ? md(this.live()) : ''));
   draft = signal('');
+  uploads = signal<Upload[]>([]);
+  dragging = signal(false);
+  readonly fileIcon = fileIcon;
+  readonly sizeLabel = sizeLabel;
   theme = signal<Theme>(this.loadTheme());
   themeLabel = computed(() => THEME_LABEL[this.theme()]);
   view = signal<'chat' | 'config' | 'profile' | 'users' | 'audit' | 'memory'>('chat');
@@ -228,7 +268,7 @@ export class App {
   chatMarkdown(): string {
     const out: string[] = [];
     for (const i of this.items()) {
-      if (i.kind === 'user') out.push('## You\n\n' + (i.text ?? ''));
+      if (i.kind === 'user') out.push('## You\n\n' + (i.text ?? '') + (i.files?.length ? '\n\n📎 ' + i.files.map(f => f.name).join(', ') : ''));
       else if (i.kind === 'bot') out.push('## Assistant\n\n' + (i.text ?? ''));
       else if (i.kind === 'err') out.push('> Error: ' + (i.text ?? ''));
       else if (i.kind === 'step') out.push(`> Tool call: \`${i.name}\`${i.purpose && !i.derived ? ' — ' + i.purpose : ''}\n\n\`\`\`json\n${i.args ?? ''}\n\`\`\``);
@@ -315,6 +355,47 @@ export class App {
     this.show(uuid(), new ChatState());   // a request still running in another chat carries on in the background
   }
 
+  /** Add files from the 📎 button, a paste or a drop. */
+  async addFiles(list: FileList | File[] | null | undefined) {
+    const files = [...(list ?? [])];
+    if (!files.length) return;
+    const st = this.cur();
+    const room = MAX_FILES - this.uploads().length;
+    if (files.length > room) st.push({ kind: 'err', text: `At most ${MAX_FILES} files per message.` });
+    for (const f of files.slice(0, Math.max(room, 0))) {
+      try {
+        const blob = f.type.startsWith('image/') ? await shrink(f) : f;
+        if (blob.size > MAX_FILE_MB * 1048576) { st.push({ kind: 'err', text: `${f.name}: larger than ${MAX_FILE_MB} MB.` }); continue; }
+        const url = await readAsDataUrl(blob);
+        const name = f.name || `pasted-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.${blob.type.split('/')[1] || 'png'}`;
+        this.uploads.update(u => [...u, { name, type: blob.type || f.type, data: url.split(',', 2)[1] ?? '', size: blob.size,
+          preview: blob.type.startsWith('image/') ? url : undefined }]);
+      } catch { st.push({ kind: 'err', text: `${f.name}: cannot be read.` }); }
+    }
+    this.input()?.nativeElement.focus();
+  }
+
+  removeUpload(i: number) { this.uploads.update(u => u.filter((_, k) => k !== i)); }
+
+  onPaste(ev: ClipboardEvent) {
+    const files = [...(ev.clipboardData?.files ?? [])];
+    if (files.length) { ev.preventDefault(); this.addFiles(files); }   // a screenshot pasted with Ctrl+V
+  }
+
+  onDrop(ev: DragEvent) {
+    ev.preventDefault();
+    this.dragging.set(false);
+    if (!this.busy()) this.addFiles(ev.dataTransfer?.files);
+  }
+
+  onDragOver(ev: DragEvent) {
+    if (!ev.dataTransfer?.types.includes('Files')) return;
+    ev.preventDefault();
+    this.dragging.set(true);
+  }
+
+  fileUrl(f: ChatFile) { return `/api/chats/${this.sid()}/files/${f.id}`; }
+
   onKey(ev: KeyboardEvent) {
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); this.submit(); }
   }
@@ -329,19 +410,21 @@ export class App {
   async submit() {
     this.stick = true;
     const text = this.draft().trim();
+    const files = this.uploads();
     const st = this.cur(), id = this.sid();
-    if (!text || st.busy()) return;
+    if ((!text && !files.length) || st.busy()) return;
+    this.uploads.set([]);
     const ta = this.input()?.nativeElement;
     if (ta) { ta.value = ''; ta.style.height = 'auto'; }
     this.draft.set('');
     st.busy.set(true);
     st.stopping.set(false);
-    st.pending.set('⏳ processing…');
+    st.pending.set(files.length ? `⏳ reading ${files.length} attachment${files.length === 1 ? '' : 's'}…` : '⏳ processing…');
     st.t0 = performance.now();
     await this.follow(id, st, () => this.api.chat(text, id, e => {
       this.handle(e, st);
       if (e.ev === 'user') this.loadChats();   // the new chat shows up in the history, marked as running
-    }));
+    }, files));
   }
 
   private handle(e: ChatEvent, st: ChatState) {
@@ -353,14 +436,32 @@ export class App {
         st.live.set(e.data.live);
         st.pending.set(e.data.live ? '' : '⏳ processing…');
         break;
-      case 'user': st.push({ kind: 'user', text: e.data.text }); break;
+      case 'user': st.push({ kind: 'user', text: e.data.text, files: e.data.files }); break;
+      case 'attachment': {
+        const d = e.data;
+        const what = d.error ? `⚠ ${d.name}: ${d.error}`
+          : d.kind === 'image' ? `${fileIcon(d.kind)} ${d.name} read by ${d.model} in ${d.sec}s`
+          : `${fileIcon(d.kind)} ${d.name}: ${d.chars?.toLocaleString()} characters${d.truncated ? ' (long: beginning and end only)' : ''}`;
+        st.push({ kind: 'meta', text: what });
+        st.pending.set('⏳ processing…');
+        break;
+      }
       case 'token':
         if (!st.live()) console.debug(`[infrachat] first token at +${((performance.now() - st.t0) / 1000).toFixed(1)}s`);
         st.live.update(t => t + e.data.text);
         break;
       case 'stopped': st.live.set(''); st.push({ kind: 'meta', text: `⏹ stopped after ${e.data.sec}s` }); break;
       case 'llm': break;
-      case 'memory': st.push({ kind: 'meta', text: `🧠 ${e.data.facts} fact${e.data.facts === 1 ? '' : 's'} from memory` }); break;
+      case 'memory': {
+        const more = (e.data.available ?? 0) > e.data.facts;
+        const text = `🧠 ${e.data.facts}${more ? ' of ' + e.data.available : ''} fact${e.data.facts === 1 && !more ? '' : 's'} from memory`
+          + (more ? ' (limit reached: raise it in Configuration › General)' : '');
+        const groups = new Map<string, MemUsed[]>();
+        for (const f of e.data.items ?? []) groups.set(f.entity, [...(groups.get(f.entity) ?? []), f]);
+        st.push(groups.size ? { kind: 'memory', text, facts: [...groups].map(([entity, items]) => ({ entity, items })) }
+          : { kind: 'meta', text });   // chats saved before the list existed
+        break;
+      }
       case 'route': st.pending.set('🧭 MCP: ' + e.data.domains.join(', ') + ' — processing…'); break;
       case 'tool_call':
         st.live.set('');  // text streamed before a tool call is not part of the final answer

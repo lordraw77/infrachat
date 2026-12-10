@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import contextvars
 import secrets
+import shutil
 import hashlib
 import importlib.util
 import ipaddress
@@ -41,6 +42,7 @@ from openai import BadRequestError, UnprocessableEntityError
 import cache
 import config_store as cfg
 import directory
+import attachments
 import memory
 import store
 
@@ -61,6 +63,7 @@ def _read_version() -> str:
 VERSION = _read_version()
 DATA_DIR = Path(os.getenv("INFRACHAT_DATA") or HERE / "data")
 CHATS_DIR = DATA_DIR / "chats"
+UPLOADS_DIR = DATA_DIR / "uploads"
 _SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # Load the agent by path (avoids shadowing on the import path).
@@ -289,15 +292,23 @@ MODELS_TTL = 60  # seconds: /api/status is polled often and listing models can b
 
 
 def list_models() -> list[str]:
-    key = cache.make_key("models", S.provider, S.base, os.getenv("OPENAI_BASE_URL", ""), id(S.llm))
+    return provider_models(S.provider)
+
+
+def provider_models(provider: str) -> list[str]:
+    """Models a provider offers (cached for MODELS_TTL; [] when it cannot be listed)."""
+    active = provider == S.provider and S.llm is not None
+    key = cache.make_key("models", provider, S.base if provider == "ollama" else "", os.getenv("OPENAI_BASE_URL", ""),
+                         id(S.llm) if active else 0)
     cached = cache.CACHE.get(key)
     if cached:
         return json.loads(cached)
-    if S.provider == "ollama":
+    if provider == "ollama":
         models = ollama_models()
     else:
         try:
-            models = sorted(m.id for m in S.llm.models.list(timeout=30))
+            llm = S.llm if active else agent.build_client(provider)[0]
+            models = sorted(m.id for m in llm.models.list(timeout=30))
         except Exception:  # noqa: BLE001
             models = []
     if models:  # never cache a failure
@@ -354,6 +365,20 @@ def memory_provider() -> str:
     return os.getenv("INFRACHAT_MEMORY_PROVIDER", "").strip() or S.provider
 
 
+def _env_int(name: str, default: int, lo: int, hi: int) -> int:
+    raw = os.getenv(name, "").strip()
+    return min(max(int(raw), lo), hi) if raw.isdigit() else default
+
+
+MEMORY_FACTS_RANGE, MEMORY_CHARS_RANGE = (1, 1000), (500, 200000)
+
+
+def memory_limits() -> tuple[int, int]:
+    """Facts and characters of memory given to the model per request: INFRACHAT_MEMORY_FACTS / _CHARS."""
+    return (_env_int("INFRACHAT_MEMORY_FACTS", memory.MAX_INJECT_FACTS, *MEMORY_FACTS_RANGE),
+            _env_int("INFRACHAT_MEMORY_CHARS", memory.MAX_INJECT_CHARS, *MEMORY_CHARS_RANGE))
+
+
 def memory_chunk() -> int:
     """Transcript characters per extraction call. Local models usually have a small context (Ollama: 4096
     tokens by default), so they get smaller pieces. INFRACHAT_MEMORY_CHUNK overrides it."""
@@ -367,6 +392,49 @@ def memory_client() -> tuple[Any, str]:
     """Client and model that extract facts: INFRACHAT_MEMORY_PROVIDER / _MODEL, default the chat ones."""
     provider = memory_provider()
     model = os.getenv("INFRACHAT_MEMORY_MODEL", "").strip()
+    if provider == S.provider and S.llm is not None:
+        return S.llm, model or S.model
+    if provider == "ollama":
+        assert_local_ollama()
+    llm, default = agent.build_client(provider)
+    return llm, model or default
+
+
+# ── Attachments ──────────────────────────────────────────────────────────────
+def attach_chars() -> int:
+    """Characters of attached files given to the chat model per message. Local models usually have a small
+    context (Ollama: 4096 tokens by default). INFRACHAT_ATTACH_CHARS overrides it."""
+    raw = os.getenv("INFRACHAT_ATTACH_CHARS", "").strip()
+    if raw.isdigit() and int(raw) >= 1000:
+        return int(raw)
+    return 8000 if S.provider == "ollama" else 60000
+
+
+def vision_choice() -> tuple[str, str]:
+    """(provider, model) that reads images: INFRACHAT_VISION_PROVIDER / _MODEL. Unset: the chat model when its
+    name says it sees images, else a vision model installed in Ollama (qwen3-vl, llava, gemma3...), else the chat model."""
+    provider = os.getenv("INFRACHAT_VISION_PROVIDER", "").strip()
+    model = os.getenv("INFRACHAT_VISION_MODEL", "").strip()
+    if provider or model:
+        return provider or S.provider, model
+    if attachments.VISION_HINT.search(S.model or ""):
+        return S.provider, S.model
+    if S.provider == "ollama":
+        seen = next((m for m in provider_models("ollama") if attachments.VISION_HINT.search(m)), "")
+        if seen:
+            return "ollama", seen
+    return S.provider, S.model
+
+
+def _safe_vision_choice() -> tuple[str, str]:
+    try:
+        return vision_choice()
+    except Exception:  # noqa: BLE001
+        return S.provider, S.model
+
+
+def vision_client() -> tuple[Any, str]:
+    provider, model = vision_choice()
     if provider == S.provider and S.llm is not None:
         return S.llm, model or S.model
     if provider == "ollama":
@@ -607,7 +675,8 @@ def chat_completion(llm: Any, kwargs: dict, cancel: threading.Event, on_token) -
     return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=usage)
 
 
-def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event | None = None) -> None:
+def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event | None = None,
+                    route_text: str | None = None) -> None:
     """Equivalent of agent.run_turn, but emits events instead of printing.
     `cancel` is this turn's own stop event (the global one when not given)."""
     cancel = cancel or S.cancel
@@ -629,7 +698,7 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
     route_info: dict = {}
     try:
         domains = run_cancellable(
-            lambda: agent.route_request(llm, model, user_input, available, ctx, recent, info=route_info), cancel)
+            lambda: agent.route_request(llm, model, route_text or user_input, available, ctx, recent, info=route_info), cancel)
     except Cancelled:
         stopped()
         return
@@ -642,11 +711,15 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
     if memory_enabled():
         asked = " ".join(str(m.get("content") or "") for m in history[-7:] if m.get("role") == "user")
         try:
-            facts = memory.MEMORY.relevant(user, asked)
+            max_facts, max_chars = memory_limits()
+            found: dict = {}
+            facts = memory.MEMORY.relevant(user, asked, max_facts, max_chars, info=found)
             prompt += "\n\n" + memory.prompt_section(facts)
             tools = tools + MEMORY_TOOLS
-            if facts:
-                emit("memory", {"facts": len(facts)})
+            if facts:   # the list is shown (collapsed) in the chat: what the model was told
+                emit("memory", {"facts": len(facts), "available": found.get("available", len(facts)), "items": [
+                    {"id": f["id"], "entity": f["entity"], "attribute": f["attribute"], "value": f["value"],
+                     "private": f["private"], "source": f["source"]} for f in facts]})
         except Exception as exc:  # noqa: BLE001 - the memory must never break a chat
             log(f"memory: lookup failed: {type(exc).__name__}: {exc}")
     system = {"role": "system", "content": prompt}
@@ -1179,6 +1252,15 @@ async def set_provider(request: Request):
     return {"provider": S.provider, "model": S.model}
 
 
+@app.get("/api/models")
+async def models_of(provider: str = ""):
+    """Models of any selectable provider (for the model pickers of the configuration)."""
+    provider = provider or S.provider
+    if provider not in provider_names():
+        return JSONResponse({"error": "provider not available"}, status_code=400)
+    return {"provider": provider, "models": await asyncio.to_thread(provider_models, provider)}
+
+
 @app.post("/api/model")
 async def set_model(request: Request):
     name = (await request.json()).get("model", "")
@@ -1276,9 +1358,31 @@ async def delete_chat(sid: str):
     S.events.pop(sid, None)
     S.owners.pop(sid, None)
     _chat_file(sid).unlink(missing_ok=True)
+    shutil.rmtree(UPLOADS_DIR / sid, ignore_errors=True)
     audit("chat", "delete", chat=sid, target=(d or {}).get("title", ""),
           detail={"messages": len((d or {}).get("history", []))})
     return {"ok": True}
+
+
+@app.get("/api/chats/{sid}/files/{fid}")
+async def chat_file(sid: str, fid: str):
+    """A file attached to a message of the chat (images are shown in the conversation)."""
+    if not _SID_RE.match(sid):
+        return JSONResponse({"error": "invalid chat id"}, status_code=400)
+    d = load_chat(sid)
+    owner = S.owners.get(sid) if d is None else d.get("owner", "")
+    if auth_enabled() and owner != current_user():
+        return JSONResponse({"error": "file not found"}, status_code=404)
+    f = attachments.find(UPLOADS_DIR, sid, fid)
+    if f is None:
+        return JSONResponse({"error": "file not found"}, status_code=404)
+    name = f.name.split("_", 1)[1]
+    ext = name.rsplit(".", 1)[-1].lower()
+    image = {v: k for k, v in attachments.IMAGE_TYPES.items()}.get("jpg" if ext == "jpeg" else ext)
+    # images inline (shown in the chat), everything else as a download: never rendered by the browser
+    return FileResponse(f, media_type=image or "application/octet-stream", filename=name,
+                        content_disposition_type="inline" if image else "attachment",
+                        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400"})
 
 
 @app.post("/api/stop")
@@ -1308,6 +1412,9 @@ def _audit_turn_event(meta: dict, sid: str, ev: str, data: dict, pending: dict) 
     if ev == "user":
         text, cut = store.clip(data["text"])
         rec("chat", "message", target=text[:100], detail={"text": text, "chars": len(data["text"]), "truncated": cut})
+    elif ev == "attachment":
+        rec("chat", "attachment", target=data.get("name", ""), status="error" if data.get("error") else "ok",
+            duration_ms=int(data.get("sec", 0) * 1000), detail=data)
     elif ev == "route":
         rec("chat", "route", target=",".join(data["domains"]), detail=data)
     elif ev == "llm":
@@ -1339,7 +1446,11 @@ async def chat(request: Request):
     session = body.get("session") or "default"
     if not _SID_RE.match(session):
         return JSONResponse({"error": "invalid chat id"}, status_code=400)
-    if not text:
+    try:
+        atts = attachments.parse(body.get("attachments"))
+    except attachments.AttachmentError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    if not text and not atts:
         return JSONResponse({"error": "empty message"}, status_code=400)
     if not S.available:
         return JSONResponse({"error": "No MCP server is running. Check the Configuration page "
@@ -1371,8 +1482,21 @@ async def chat(request: Request):
 
         try:
             ensure_loaded(session)
-            emit("user", {"text": text})
-            run_turn_events(session, text, emit, cancel)
+            shown = text or "📎 " + ", ".join(a.name for a in atts)
+            emit("user", {"text": shown, **({"files": [a.meta() for a in atts]} if atts else {})})
+            full = text
+            if atts:
+                attachments.store(UPLOADS_DIR, session, atts)
+                ollama_vision = lambda: {"reasoning_effort": "none"} if vision_choice()[0] == "ollama" else {}  # noqa: E731
+                t0 = time.perf_counter()
+                try:
+                    full = run_cancellable(lambda: attachments.process(
+                        atts, text, char_limit=attach_chars(), vision=vision_client, timeout=agent.llm_timeout(),
+                        extra=ollama_vision, emit=emit, cancelled=cancel.is_set), cancel)
+                except Cancelled:
+                    emit("stopped", {"sec": round(time.perf_counter() - t0, 2)})
+                    return
+            run_turn_events(session, full, emit, cancel, route_text=text or None)
         except Exception as exc:  # noqa: BLE001
             emit("error", {"message": f"{type(exc).__name__}: {exc}"})
         finally:
@@ -1504,7 +1628,14 @@ def config_snapshot() -> dict:
                      "streaming": streaming_enabled(),
                      "router_heuristic": agent.router_heuristic_enabled(),
                      "memory": {"enabled": memory_enabled(), "provider": os.getenv("INFRACHAT_MEMORY_PROVIDER", ""),
-                                "model": os.getenv("INFRACHAT_MEMORY_MODEL", ""), "providers": provider_names()},
+                                "model": os.getenv("INFRACHAT_MEMORY_MODEL", ""), "providers": provider_names(),
+                                "facts": memory_limits()[0], "chars": memory_limits()[1],
+                                "default_facts": memory.MAX_INJECT_FACTS, "default_chars": memory.MAX_INJECT_CHARS,
+                                "chunk": os.getenv("INFRACHAT_MEMORY_CHUNK", "").strip(), "chunk_now": memory_chunk()},
+                     "attach": {"chars": os.getenv("INFRACHAT_ATTACH_CHARS", "").strip(), "chars_now": attach_chars()},
+                     "vision": {"provider": os.getenv("INFRACHAT_VISION_PROVIDER", ""),
+                                "model": os.getenv("INFRACHAT_VISION_MODEL", ""),
+                                "auto": "/".join(_safe_vision_choice())},
                      "cache": {**cache.CACHE.stats(), "redis_url": _mask_url(os.getenv("INFRACHAT_REDIS_URL", ""))}},
         "servers": [cfg.public_server(i, s) for i, s in enumerate(cfg.read_servers(), 1)],
         "mcps": mcp_info(),
@@ -1722,11 +1853,30 @@ async def put_settings(request: Request):
             if prov and prov not in provider_names():
                 raise cfg.ConfigError(f"unknown or unconfigured provider for the memory: {prov}")
             upd["INFRACHAT_MEMORY_PROVIDER"] = prov or None
+        for key, var, (lo, hi), what in (("memory_facts", "INFRACHAT_MEMORY_FACTS", MEMORY_FACTS_RANGE, "memory facts per request"),
+                                         ("memory_chars", "INFRACHAT_MEMORY_CHARS", MEMORY_CHARS_RANGE, "memory characters per request"),
+                                         ("memory_chunk", "INFRACHAT_MEMORY_CHUNK", (2000, 500000), "memory extraction chunk"),
+                                         ("attach_chars", "INFRACHAT_ATTACH_CHARS", (1000, 1000000), "attachment characters per message")):
+            if key in b:
+                raw = str(b[key] if b[key] is not None else "").strip()
+                if raw and (not raw.isdigit() or not lo <= int(raw) <= hi):
+                    raise cfg.ConfigError(f"{what} must be an integer between {lo} and {hi}")
+                upd[var] = str(int(raw)) if raw else None
         if "memory_model" in b:
             model = str(b["memory_model"] or "").strip()
             if len(model) > 200 or any(ch.isspace() for ch in model):
                 raise cfg.ConfigError("invalid memory model name")
             upd["INFRACHAT_MEMORY_MODEL"] = model or None
+        if "vision_provider" in b:
+            prov = str(b["vision_provider"] or "").strip()
+            if prov and prov not in provider_names():
+                raise cfg.ConfigError(f"unknown or unconfigured provider for images: {prov}")
+            upd["INFRACHAT_VISION_PROVIDER"] = prov or None
+        if "vision_model" in b:
+            model = str(b["vision_model"] or "").strip()
+            if len(model) > 200 or any(ch.isspace() for ch in model):
+                raise cfg.ConfigError("invalid vision model name")
+            upd["INFRACHAT_VISION_MODEL"] = model or None
         if "allowed_origins" in b:
             try:
                 origins = sorted({normalize_origin(x) for x in re.split(r"[,\s]+", str(b["allowed_origins"] or "")) if x})
@@ -1922,6 +2072,32 @@ async def memory_entity_delete(eid: int):
         return _mem_error(exc)
     audit("memory", "entity.delete", target=str(eid), detail={"id": eid, "facts": n})
     return {"ok": True, "facts": n}
+
+
+@app.get("/api/memory/export")
+async def memory_export():
+    """The memory as a JSON file: every shared fact plus the caller's private ones, and the scan bookkeeping."""
+    user = current_user()
+    data = await asyncio.to_thread(memory.MEMORY.export, user)
+    audit("memory", "export", detail={"entities": len(data["entities"]), "facts": len(data["facts"])})
+    name = f"infrachat-memory-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    return Response(json.dumps(data, ensure_ascii=False, indent=1), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.post("/api/memory/import")
+async def memory_import(request: Request):
+    """Merge an export into the memory: new entities and facts are added, what is already known is kept."""
+    body = await request.body()
+    if len(body) > 50 * 1024 * 1024:
+        return JSONResponse({"error": "file too large (max 50 MB)"}, status_code=413)
+    try:
+        data = json.loads(body or b"{}")
+        r = await asyncio.to_thread(memory.MEMORY.import_, data, current_user())
+    except (ValueError, TypeError, KeyError) as exc:
+        return JSONResponse({"error": f"not a valid InfraChat memory export: {exc}"}, status_code=400)
+    audit("memory", "import", detail=r)
+    return r
 
 
 @app.get("/{path:path}", include_in_schema=False)

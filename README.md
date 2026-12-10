@@ -25,6 +25,7 @@ InfraChat is a web UI (Angular + FastAPI) in front of an LLM agent that talks to
 - Configuration page with tabs (General, MCP servers, LLM providers, Proxmox, SSH servers): everything is editable from the GUI and written to `.env`
 - Cap on tool-call rounds per request; crashed MCP servers are detected and restarted automatically
 - **Multi-user**: LDAP sign-in (a light LDAP server, lldap, is part of the compose file; any LDAP server works), self-registration from the portal, a user-management page, profile and password change. No internal permissions: if you can sign in you can do everything
+- **Files and images in the chat**: attach (📎, paste or drop) logs, configs, PDF, Word files and screenshots; text is added to the message, images are read by a vision model (e.g. `qwen3-vl` on Ollama), so any chat model can use them
 - **Long-term memory**: facts about your infrastructure (IPs, DNS, proxies, roles, services, config paths) learned from the conversations, including the old ones, and given to the model when a request mentions them; shared or private, editable, with a graph view
 - A central, append-only **audit trail** (who signed in, what was asked, every model and tool call with arguments and result, every configuration change), searchable and exportable
 - Per-user chat history with search, copy of an answer or of the whole chat as markdown, light/dark themes, works behind a reverse proxy
@@ -137,6 +138,7 @@ All settings live in `.env` (see [.env.example](.env.example)) and can be edited
 | `INFRACHAT_STREAMING` | `1` (default) streams the answer token by token, `0` disables it |
 | `INFRACHAT_ALLOWED_ORIGINS` | Browser origins accepted behind a reverse proxy that rewrites `Host` |
 | `INFRACHAT_MEMORY`, `INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL` | Long-term memory on/off (default on) and the model that extracts facts |
+| `INFRACHAT_VISION_PROVIDER`, `INFRACHAT_VISION_MODEL`, `INFRACHAT_ATTACH_CHARS` | Model that reads attached images (default automatic) and characters of attached files per message |
 | `INFRACHAT_PUBLISH_PORT` | Host port published by Docker (default `8765`) |
 | `INFRACHAT_HOST`, `INFRACHAT_PORT` | Bind address and port of the server |
 | `INFRACHAT_DATA` | Directory for chat history |

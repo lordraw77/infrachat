@@ -36,7 +36,10 @@ export interface Config {
   linux: { image: string };
   settings: { max_tool_rounds: number; default_max_tool_rounds: number; llm_timeout: number; default_llm_timeout: number; allowed_origins: string; streaming: boolean;
     router_heuristic: boolean;
-    memory: { enabled: boolean; provider: string; model: string; providers: string[] };
+    memory: { enabled: boolean; provider: string; model: string; providers: string[]; facts: number; chars: number;
+      default_facts: number; default_chars: number; chunk: string; chunk_now: number };
+    attach: { chars: string; chars_now: number };
+    vision: { provider: string; model: string; auto: string };
     cache: { enabled: boolean; backend: 'memory' | 'redis'; entries: number; hits: number; misses: number; ttl: number; error: string; redis_url: string } };
   servers: ServerCfg[];
   mcps: McpCfg[];
@@ -79,16 +82,24 @@ export interface MemFactInput {
 
 export interface ChatInfo { id: string; title: string; updated: number; running?: boolean; snippet?: string }
 
+export interface ChatFile { id: string; name: string; mime: string; size: number; kind: 'image' | 'pdf' | 'docx' | 'text' }
+/** A file chosen in the composer, ready to send (images already shrunk). */
+export interface Upload { name: string; type: string; data: string; size: number; preview?: string }
+
+/** A memory fact given to the model for a request (shown under the question). */
+export interface MemUsed { id: number; entity: string; attribute: string; value: string; private: boolean; source: string }
+
 export type ChatEvent =
   | { ev: 'snapshot'; data: { events: [string, unknown][]; live: string } }
-  | { ev: 'user'; data: { text: string } }
+  | { ev: 'user'; data: { text: string; files?: ChatFile[] } }
+  | { ev: 'attachment'; data: ChatFile & { sec: number; chars?: number; model?: string; truncated?: boolean; error?: string } }
   | { ev: 'stopped'; data: { sec: number } }
   | { ev: 'route'; data: { domains: string[]; via?: string } }
   | { ev: 'tool_call'; data: { id: string; name: string; args: unknown; purpose?: string } }
   | { ev: 'tool_result'; data: { id: string; name: string; sec: number; result: string; error: boolean } }
   | { ev: 'llm'; data: { sec: number; prompt: number | null; completion: number | null } }
   | { ev: 'token'; data: { text: string } }
-  | { ev: 'memory'; data: { facts: number } }
+  | { ev: 'memory'; data: { facts: number; available?: number; items?: MemUsed[] } }
   | { ev: 'answer'; data: { text: string } }
   | { ev: 'done'; data: { sec: number; in: number; out: number } }
   | { ev: 'error'; data: { message: string } };
@@ -163,6 +174,9 @@ export class ApiService {
   deleteFact = (id: number) => this.send<{ ok: boolean }>('DELETE', '/api/memory/facts/' + id);
   editEntity = (id: number, e: { name?: string; kind?: string; aliases?: string }) =>
     this.send<{ ok: boolean }>('PUT', '/api/memory/entities/' + id, e);
+  memoryImport = (text: string) => this.json<{ entities: number; facts: number; unchanged: number; skipped: number; scans: number }>(
+    '/api/memory/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text });
+  models = (provider: string) => this.json<{ provider: string; models: string[] }>('/api/models?' + new URLSearchParams({ provider }).toString());
   deleteEntity = (id: number) => this.send<{ ok: boolean }>('DELETE', '/api/memory/entities/' + id);
 
   config = () => this.json<Config>('/api/config');
@@ -184,11 +198,12 @@ export class ApiService {
   deleteChat = (id: string) => this.json<{ ok: boolean }>('/api/chats/' + id, { method: 'DELETE' });
 
   /** Streaming chat (SSE over POST, hence fetch rather than EventSource). */
-  async chat(message: string, session: string, onEvent: (e: ChatEvent) => void): Promise<void> {
+  async chat(message: string, session: string, onEvent: (e: ChatEvent) => void, files: Upload[] = []): Promise<void> {
+    const attachments = files.map(f => ({ name: f.name, type: f.type, data: f.data }));
     const r = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, session }),
+      body: JSON.stringify(attachments.length ? { message, session, attachments } : { message, session }),
     });
     await this.readEvents(r, onEvent);
   }

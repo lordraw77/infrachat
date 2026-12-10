@@ -4,6 +4,25 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-10
+
+### Added
+- **Files and images in the chat.** Attach up to 10 files to a message with 📎, by pasting (Ctrl+V a screenshot) or by dropping them. Text files (logs, configs, YAML/JSON, CSV, scripts…), PDF (new dependency `pypdf`) and Word `.docx` are converted to text and added to the message (long files keep beginning and end, `INFRACHAT_ATTACH_CHARS`). Images are read by a vision model that transcribes their text and describes them, so any chat model can use them: chosen in *Configuration › Models › Images* (`INFRACHAT_VISION_PROVIDER`, `INFRACHAT_VISION_MODEL`), automatic by default (a vision model installed in Ollama such as `qwen3-vl`). Files are kept with the chat (`data/uploads/`), images are shown in the conversation, the others can be downloaded; deleting the chat deletes them. New event `attachment`, new endpoint `GET /api/chats/{id}/files/{file}`, audit action `chat/attachment`.
+- **Configuration › Models.** A new tab to choose the chat model and the memory model from drop-down lists of the models each provider offers (new `GET /api/models?provider=`). The memory model moved here from *General*. The *Model* fields of *LLM providers* suggest the provider's models.
+- **Memory export and import.** *⬇ Export* downloads the memory as JSON (shared facts, your private ones, entities with aliases, chats already read); *⬆ Import* merges such a file (`GET /api/memory/export`, `POST /api/memory/import`). Facts already known are kept, private facts become private to the importing user, secrets are refused.
+- **How much memory the model gets is configurable.** *Configuration › General* sets the facts and characters of memory given to the model per request (`INFRACHAT_MEMORY_FACTS`, default 60; `INFRACHAT_MEMORY_CHARS`, default 6000): raise them for large infrastructures and big-context models. The chat line says *🧠 N of M facts* when the limit left some out. The size of the pieces read by the memory extractor (`INFRACHAT_MEMORY_CHUNK`) and the text of attached files per message (`INFRACHAT_ATTACH_CHARS`) can be set there too.
+- **See what the memory told the model.** The *🧠 N facts from memory* line under a question opens to list the facts given to the model for that request (entity, attribute, value, 🔒 for private ones), with a link to the Memory page. The `memory` event now carries the list (`items`).
+- **Memory graph navigation.** Zoom (wheel, ＋/－), drag to move, *fit*, *find an entity*, and *only linked entities* to hide the entities without relations. Groups of linked entities are packed side by side instead of being spread on a ring; labels keep a readable size at every zoom level.
+
+### Changed
+- **Memory: cleaner facts from small models.** Different spellings of the same attribute are stored under one name (`ip_address`, `ipv4` → `ip`; `vm_id`, `ctid` → `vmid`; `proxmox_node` → `node`; `nameserver` → `dns_servers`…), so an entity no longer gets the same IP twice. Free/available space (`filesystem_avail`, `available_disk`…) counts as transient and is not remembered. The `infrastructure` entity always keeps its own kind. When the model answers in prose instead of JSON, the extractor asks once more for the JSON only before giving up on the chat.
+
+### Upgrade notes
+- New Python dependency `pypdf` (PDF attachments): it is installed by the image build. If you run from source, `pip install -r requirements.txt`.
+- Images are read by a vision model. With Ollama, install one (for example `ollama pull qwen3-vl:4b`): *Automatic* picks it up. Without one, images are sent to the chat model, which fails if it cannot see images; text files, PDF and Word files need no model.
+- The memory model moved from *Configuration › General* to *Configuration › Models*. Facts already stored with duplicate spellings (`ip` and `ip_address`) are not merged: delete the extra ones on the Memory page.
+- Nothing else to migrate: attachments are stored in the data volume under `uploads/`.
+
 ## [1.9.0] - 2026-12-10
 
 ### Added
