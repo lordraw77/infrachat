@@ -36,9 +36,10 @@ export interface Config {
   linux: { image: string };
   settings: { max_tool_rounds: number; default_max_tool_rounds: number; llm_timeout: number; default_llm_timeout: number; allowed_origins: string; streaming: boolean;
     router_heuristic: boolean;
-    memory: { enabled: boolean; provider: string; model: string; providers: string[]; facts: number; chars: number;
+    memory: { enabled: boolean; provider: string; model: string; embed_model: string; providers: string[]; facts: number; chars: number;
       default_facts: number; default_chars: number; chunk: string; chunk_now: number };
     attach: { chars: string; chars_now: number };
+    history: { chars: string; chars_now: number };
     vision: { provider: string; model: string; auto: string };
     cache: { enabled: boolean; backend: 'memory' | 'redis'; entries: number; hits: number; misses: number; ttl: number; error: string; redis_url: string } };
   servers: ServerCfg[];
@@ -64,7 +65,14 @@ export interface AuditFilters {
 export interface MemFact {
   id: number; entity_id: number; attribute: string; value: string; target: string | null; target_id: number | null;
   statement: string; private: boolean; confidence: number; source: 'extract' | 'chat' | 'user'; chat: string;
-  author: string; previous: string; updated: number; seen: number;
+  author: string; previous: string; updated: number; seen: number; disputed: boolean; disputed_by: string; stale: boolean;
+}
+/** Why the memory offered an item: words of the request it shares, similarity in meaning, the host it belongs to. */
+export interface MemWhy { match?: string[]; similar?: number; of?: string }
+/** A suggested memory fix: applied by posting its `op`. */
+export interface MemSuggestion {
+  type: 'wrong' | 'duplicate' | 'move'; text: string; op: { op: 'delete' | 'move'; fact: number; entity?: string; attribute?: string };
+  facts: { id: number; entity: string; attribute: string; value: string }[];
 }
 export interface MemEntity { id: number; name: string; kind: string; aliases: string[]; updated: number; facts: MemFact[] }
 export interface MemGraph {
@@ -90,6 +98,12 @@ export interface MemFactInput {
   multi_valued: boolean; private: boolean;
 }
 
+export interface HostInfo { name: string; calls: number; changes: number; last: number | null; configured: boolean }
+export interface HostCall {
+  id: number; ts: number; user: string; chat: string; tool: string; status: string; duration_ms: number | null;
+  purpose: string; command: string; args: Record<string, unknown>; hosts: string[]; change: boolean; result: string;
+}
+
 export interface ChatInfo { id: string; title: string; updated: number; running?: boolean; snippet?: string }
 
 export interface ChatFile { id: string; name: string; mime: string; size: number; kind: 'image' | 'pdf' | 'docx' | 'text' }
@@ -97,8 +111,11 @@ export interface ChatFile { id: string; name: string; mime: string; size: number
 export interface Upload { name: string; type: string; data: string; size: number; preview?: string }
 
 /** A memory fact given to the model for a request (shown under the question). */
-export interface MemRef { id: number; name: string; goal?: string; kind?: string }
-export interface MemUsed { id: number; entity: string; attribute: string; value: string; private: boolean; source: string }
+export interface MemRef { id: number; name: string; goal?: string; kind?: string; why?: MemWhy }
+export interface MemUsed {
+  id: number; entity: string; attribute: string; value: string; private: boolean; source: string;
+  why?: 'named' | 'general' | 'topic' | 'linked' | ''; match?: string[]; stale?: boolean; updated?: number;
+}
 
 export type ChatEvent =
   | { ev: 'snapshot'; data: { events: [string, unknown][]; live: string } }
@@ -110,7 +127,7 @@ export type ChatEvent =
   | { ev: 'tool_result'; data: { id: string; name: string; sec: number; result: string; error: boolean } }
   | { ev: 'llm'; data: { sec: number; prompt: number | null; completion: number | null } }
   | { ev: 'token'; data: { text: string } }
-  | { ev: 'memory'; data: { facts: number; available?: number; items?: MemUsed[]; recipes?: MemRef[]; documents?: MemRef[] } }
+  | { ev: 'memory'; data: { facts: number; available?: number; named_available?: number; named_given?: number; items?: MemUsed[]; recipes?: MemRef[]; documents?: MemRef[] } }
   | { ev: 'answer'; data: { text: string } }
   | { ev: 'done'; data: { sec: number; in: number; out: number } }
   | { ev: 'error'; data: { message: string } };
@@ -173,6 +190,10 @@ export class ApiService {
     });
   }
 
+  // per-host history (from the audit trail)
+  hosts = () => this.json<{ hosts: HostInfo[] }>('/api/hosts');
+  hostHistory = (host: string, changes: boolean, days = '', before?: number) => this.json<{ host: string; items: HostCall[]; next: number | null }>(
+    '/api/hosts/history?' + new URLSearchParams({ host, changes: changes ? '1' : '', days, ...(before ? { before: String(before) } : {}) }).toString());
   // long-term memory
   memory = (q = '', kind = '', scope = '') => this.json<{ entities: MemEntity[]; kinds: string[] }>(
     '/api/memory?' + new URLSearchParams({ q, kind, scope }).toString());
@@ -183,6 +204,9 @@ export class ApiService {
   editFact = (id: number, f: Partial<{ attribute: string; value: string; statement: string; private: boolean; related: string }>) =>
     this.send<{ fact: MemFact }>('PUT', '/api/memory/facts/' + id, f);
   deleteFact = (id: number) => this.send<{ ok: boolean }>('DELETE', '/api/memory/facts/' + id);
+  disputeFact = (id: number, wrong = true) => this.send<{ fact: MemFact }>('POST', `/api/memory/facts/${id}/dispute`, { wrong });
+  memoryCleanup = () => this.json<{ suggestions: MemSuggestion[] }>('/api/memory/cleanup');
+  applyCleanup = (op: MemSuggestion['op']) => this.send<{ action: string }>('POST', '/api/memory/cleanup', op);
   editEntity = (id: number, e: { name?: string; kind?: string; aliases?: string }) =>
     this.send<{ ok: boolean }>('PUT', '/api/memory/entities/' + id, e);
   memoryImport = (text: string) => this.json<{ entities: number; facts: number; unchanged: number; skipped: number; scans: number; recipes: number; documents: number }>(
@@ -215,6 +239,7 @@ export class ApiService {
   chats = (q = '') => this.json<ChatInfo[]>('/api/chats' + (q.trim() ? '?q=' + encodeURIComponent(q.trim()) : ''));
   getChat = (id: string) =>
     this.json<{ id: string; title: string; events: [string, unknown][]; running: boolean; live: string }>('/api/chats/' + id);
+  chatReport = (id: string) => this.send<{ markdown: string; title: string; model: string }>('POST', `/api/chats/${id}/report`);
   deleteChat = (id: string) => this.json<{ ok: boolean }>('/api/chats/' + id, { method: 'DELETE' });
 
   /** Streaming chat (SSE over POST, hence fetch rather than EventSource). */

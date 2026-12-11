@@ -30,7 +30,7 @@ import time
 import types
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
@@ -44,6 +44,8 @@ import config_store as cfg
 import directory
 import attachments
 import memory
+import hosts
+import reports
 import store
 
 HERE = Path(__file__).resolve().parent
@@ -379,6 +381,36 @@ def memory_limits() -> tuple[int, int]:
             _env_int("INFRACHAT_MEMORY_CHARS", memory.MAX_INJECT_CHARS, *MEMORY_CHARS_RANGE))
 
 
+def memory_embedder() -> Optional[memory.Embedder]:
+    """Embedding model that matches recipes and documents by meaning (INFRACHAT_MEMORY_EMBED_MODEL, on the memory
+    provider). None when not configured: words alone are matched."""
+    model = os.getenv("INFRACHAT_MEMORY_EMBED_MODEL", "").strip()
+    if not model:
+        return None
+    try:
+        llm, _ = memory_client()
+    except Exception as exc:  # noqa: BLE001
+        log(f"memory: no client for embeddings: {type(exc).__name__}: {exc}")
+        return None
+
+    def embed(texts: list[str]) -> list[list[float]]:
+        resp = llm.embeddings.create(model=model, input=texts, timeout=15)
+        return [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
+    return model, embed
+
+
+HISTORY_RANGE = (4000, 2000000)
+
+
+def history_chars() -> int:
+    """Characters of conversation sent to the chat model per call (INFRACHAT_HISTORY_CHARS). Default: 40 000 with
+    Ollama (local models have a small context), 300 000 otherwise."""
+    raw = os.getenv("INFRACHAT_HISTORY_CHARS", "").strip()
+    if raw.isdigit():
+        return min(max(int(raw), HISTORY_RANGE[0]), HISTORY_RANGE[1])
+    return 40000 if S.provider == "ollama" else 300000
+
+
 def memory_chunk() -> int:
     """Transcript characters per extraction call. Local models usually have a small context (Ollama: 4096
     tokens by default), so they get smaller pieces. INFRACHAT_MEMORY_CHUNK overrides it."""
@@ -445,6 +477,8 @@ def vision_client() -> tuple[Any, str]:
 
 MEMORY_TOOLS = [{"type": "function", "function": {**t["function"], "parameters": agent.with_purpose(t["function"]["parameters"])[0]}}
                 for t in memory.TOOLS]
+HOST_TOOL = {"type": "function", "function": {**hosts.TOOL["function"],
+                                              "parameters": agent.with_purpose(hosts.TOOL["function"]["parameters"])[0]}}
 LEARNER = memory.Learner(
     memory.MEMORY, memory_client, lambda sid: load_chat(sid), timeout=lambda: agent.llm_timeout(), log=lambda m: log(m),
     chunk_chars=memory_chunk,
@@ -705,6 +739,8 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
     log(f"turn: routed to {domains}")
     emit("route", {"domains": domains, "via": route_info.get("via", "")})
     tools = S.registry.tools_for(domains)
+    if "linux" in domains or "proxmox" in domains:
+        tools = tools + [HOST_TOOL]
     prompt = agent.build_system_prompt(domains)
     turn = S.turns.get(session)
     user = turn.user if turn else current_user()
@@ -715,16 +751,23 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
             max_facts, max_chars = memory_limits()
             found: dict = {}
             facts = memory.MEMORY.relevant(user, asked, max_facts, max_chars, info=found, latest=latest)
-            recipes = memory.MEMORY.relevant_recipes(user, asked, latest=latest)
-            docs = memory.MEMORY.relevant_documents(user, asked, {f["entity_id"] for f in facts}, latest=latest)
+            embedder = memory_embedder()
+            recipes = memory.MEMORY.relevant_recipes(user, asked, latest=latest, embedder=embedder)
+            docs = memory.MEMORY.relevant_documents(user, asked, {f["entity_id"] for f in facts}, latest=latest,
+                                                    embedder=embedder)
             prompt += "\n\n" + memory.prompt_section(facts, recipes, docs)
             tools = tools + MEMORY_TOOLS
             if facts or recipes or docs:   # the list is shown (collapsed) in the chat: what the model was told
-                emit("memory", {"facts": len(facts), "available": found.get("available", len(facts)), "items": [
-                    {"id": f["id"], "entity": f["entity"], "attribute": f["attribute"], "value": f["value"],
-                     "private": f["private"], "source": f["source"]} for f in facts],
-                    "recipes": [{"id": r["id"], "name": r["name"], "goal": r["goal"]} for r in recipes],
-                    "documents": [{"id": d["id"], "name": d["name"], "kind": d["kind"]} for d in docs]})
+                emit("memory", {"facts": len(facts), "available": found.get("available", len(facts)),
+                                "named_available": found.get("named_available", 0), "named_given": found.get("named_given", 0),
+                                "items": [{"id": f["id"], "entity": f["entity"], "attribute": f["attribute"],
+                                           "value": f["value"], "private": f["private"], "source": f["source"],
+                                           "why": f.get("why", ""), "match": f.get("match", []), "stale": f["stale"],
+                                           "updated": f["updated"]} for f in facts],
+                                "recipes": [{"id": r["id"], "name": r["name"], "goal": r["goal"], "why": r.get("why", {})}
+                                            for r in recipes],
+                                "documents": [{"id": d["id"], "name": d["name"], "kind": d["kind"], "why": d.get("why", {})}
+                                              for d in docs]})
         except Exception as exc:  # noqa: BLE001 - the memory must never break a chat
             log(f"memory: lookup failed: {type(exc).__name__}: {exc}")
     system = {"role": "system", "content": prompt}
@@ -738,7 +781,12 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
             emit("error", {"message": agent.tool_rounds_message(limit)})
             return
         t0 = time.perf_counter()
-        messages = [system] + history  # snapshot: `history` may be trimmed if the user stops
+        # a lighter copy (old tool output cut, oldest requests dropped): `history` itself is saved whole
+        sent, trimmed = agent.compact_history(history, max(history_chars() - len(prompt), 2000))
+        if trimmed["shortened"] or trimmed["dropped"]:
+            log(f"turn: history compacted: {trimmed['shortened']} tool results shortened, "
+                f"{trimmed['dropped']} old messages left out")
+        messages = [system] + sent
         kwargs: dict[str, Any] = {"model": model, "messages": messages, "timeout": agent.llm_timeout()}
         if tools:
             kwargs.update(tools=tools, tool_choice="auto")
@@ -753,7 +801,7 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
         if usage:
             in_tok += usage.prompt_tokens
             out_tok += usage.completion_tokens
-        emit("llm", {"sec": round(time.perf_counter() - t0, 2), "model": model, "provider": S.provider,
+        emit("llm", {"sec": round(time.perf_counter() - t0, 2), "model": model, "provider": S.provider, "history": trimmed,
                      "round": rounds + 1, "prompt": usage.prompt_tokens if usage else None,
                      "completion": usage.completion_tokens if usage else None,
                      "tool_calls": len(getattr(resp.choices[0].message, "tool_calls", None) or [])})
@@ -776,7 +824,12 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
                 args = json.loads(tc["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = {}
-            if fn in memory.TOOL_NAMES:
+            if fn == "host_history":
+                args = args if isinstance(args, dict) else {}
+                why = str(args.get(agent.PURPOSE) or "").strip()
+                shown = {k: v for k, v in args.items() if k != agent.PURPOSE}
+                call = lambda: hosts.call_tool(store.STORE, shown)  # noqa: E731
+            elif fn in memory.TOOL_NAMES:
                 args = args if isinstance(args, dict) else {}
                 why = str(args.get(agent.PURPOSE) or "").strip()
                 shown = {k: v for k, v in args.items() if k != agent.PURPOSE}
@@ -1136,6 +1189,29 @@ async def audit_list(request: Request):
     return await asyncio.to_thread(store.STORE.audit_query, _audit_filters(request), limit, before)
 
 
+@app.get("/api/hosts")
+async def hosts_list():
+    """Hosts with tool calls in the audit trail, and the configured SSH servers, most recently used first."""
+    return {"hosts": await asyncio.to_thread(hosts.known, store.STORE)}
+
+
+@app.get("/api/hosts/history")
+async def hosts_history(request: Request):
+    """Tool calls on one host, newest first: ?host=&changes=1&days=&limit=&before=."""
+    p = request.query_params
+    host = p.get("host", "").strip()
+    if not host:
+        return JSONResponse({"error": "host is required"}, status_code=400)
+    try:
+        days = float(p["days"]) if p.get("days") else None
+    except ValueError:
+        days = None
+    return await asyncio.to_thread(lambda: hosts.history(
+        store.STORE, host, limit=min(int(p["limit"]) if p.get("limit", "").isdigit() else 100, 500),
+        before=int(p["before"]) if p.get("before", "").isdigit() else None,
+        changes_only=p.get("changes") in ("1", "true"), days=days))
+
+
 @app.get("/api/audit/facets")
 async def audit_facets():
     return await asyncio.to_thread(store.STORE.audit_facets)
@@ -1350,6 +1426,35 @@ async def get_chat(sid: str):
     return {"id": sid, "title": d["title"], "events": d["events"], "running": False, "live": ""}
 
 
+@app.post("/api/chats/{sid}/report")
+async def chat_report(sid: str):
+    """An incident / change report of the chat, written by the chat model: {"markdown"}."""
+    if not _SID_RE.match(sid):
+        return JSONResponse({"error": "invalid chat id"}, status_code=400)
+    if sid in S.turns:
+        return JSONResponse({"error": "the request is still running: wait for it to finish"}, status_code=409)
+    d = await asyncio.to_thread(load_chat, sid)
+    if d is None or not _owned(d, current_user()):
+        return JSONResponse({"error": "chat not found"}, status_code=404)
+    if S.llm is None:
+        return JSONResponse({"error": "no chat model configured"}, status_code=503)
+    lines = await asyncio.to_thread(reports.timeline, store.STORE, sid)
+    msgs = reports.messages(d.get("history") or [], lines, budget=max(history_chars() - 4000, 8000))
+    t0 = time.perf_counter()
+    try:
+        resp = await asyncio.to_thread(lambda: S.llm.chat.completions.create(
+            model=S.model, messages=msgs, timeout=agent.llm_timeout()))
+        text = (resp.choices[0].message.content or "").strip() if resp.choices else ""
+    except Exception as exc:  # noqa: BLE001 - shown to the user
+        audit("chat", "report", chat=sid, status="error", target=d["title"][:80], detail={"error": str(exc)[:300]})
+        return JSONResponse({"error": f"the model could not write the report: {type(exc).__name__}: {exc}"}, status_code=502)
+    text = re.sub(r"^```(?:markdown|md)?\s*\n(.*)\n```\s*$", r"\1", text, flags=re.S)   # some models fence it
+    text = re.sub(r"<think>.*?</think>\s*", "", text, flags=re.S)
+    audit("chat", "report", chat=sid, target=d["title"][:80], duration_ms=int((time.perf_counter() - t0) * 1000),
+          detail={"model": S.model, "tool_calls": len(lines), "chars": len(text)})
+    return {"markdown": text, "title": d["title"], "model": S.model}
+
+
 @app.delete("/api/chats/{sid}")
 async def delete_chat(sid: str):
     if not _SID_RE.match(sid):
@@ -1432,7 +1537,7 @@ def _audit_turn_event(meta: dict, sid: str, ev: str, data: dict, pending: dict) 
         rec("tool", data.get("name", ""), target=data.get("name", ""), status="error" if data.get("error") else "ok",
             duration_ms=int(data.get("sec", 0) * 1000),
             detail={"purpose": call.get("purpose", ""), "args": call.get("args", {}), "result": res, "result_chars": len(str(data.get("result", ""))),
-                    "truncated": cut})
+                    "truncated": cut, "hosts": hosts.hosts_of(call.get("args", {}))})
     elif ev == "answer":
         text, cut = store.clip(data["text"])
         rec("chat", "answer", target=text[:100], detail={"text": text, "chars": len(data["text"]), "truncated": cut})
@@ -1634,10 +1739,12 @@ def config_snapshot() -> dict:
                      "router_heuristic": agent.router_heuristic_enabled(),
                      "memory": {"enabled": memory_enabled(), "provider": os.getenv("INFRACHAT_MEMORY_PROVIDER", ""),
                                 "model": os.getenv("INFRACHAT_MEMORY_MODEL", ""), "providers": provider_names(),
+                                "embed_model": os.getenv("INFRACHAT_MEMORY_EMBED_MODEL", ""),
                                 "facts": memory_limits()[0], "chars": memory_limits()[1],
                                 "default_facts": memory.MAX_INJECT_FACTS, "default_chars": memory.MAX_INJECT_CHARS,
                                 "chunk": os.getenv("INFRACHAT_MEMORY_CHUNK", "").strip(), "chunk_now": memory_chunk()},
                      "attach": {"chars": os.getenv("INFRACHAT_ATTACH_CHARS", "").strip(), "chars_now": attach_chars()},
+                     "history": {"chars": os.getenv("INFRACHAT_HISTORY_CHARS", "").strip(), "chars_now": history_chars()},
                      "vision": {"provider": os.getenv("INFRACHAT_VISION_PROVIDER", ""),
                                 "model": os.getenv("INFRACHAT_VISION_MODEL", ""),
                                 "auto": "/".join(_safe_vision_choice())},
@@ -1861,7 +1968,8 @@ async def put_settings(request: Request):
         for key, var, (lo, hi), what in (("memory_facts", "INFRACHAT_MEMORY_FACTS", MEMORY_FACTS_RANGE, "memory facts per request"),
                                          ("memory_chars", "INFRACHAT_MEMORY_CHARS", MEMORY_CHARS_RANGE, "memory characters per request"),
                                          ("memory_chunk", "INFRACHAT_MEMORY_CHUNK", (2000, 500000), "memory extraction chunk"),
-                                         ("attach_chars", "INFRACHAT_ATTACH_CHARS", (1000, 1000000), "attachment characters per message")):
+                                         ("attach_chars", "INFRACHAT_ATTACH_CHARS", (1000, 1000000), "attachment characters per message"),
+                                         ("history_chars", "INFRACHAT_HISTORY_CHARS", HISTORY_RANGE, "conversation characters per call")):
             if key in b:
                 raw = str(b[key] if b[key] is not None else "").strip()
                 if raw and (not raw.isdigit() or not lo <= int(raw) <= hi):
@@ -1872,6 +1980,11 @@ async def put_settings(request: Request):
             if len(model) > 200 or any(ch.isspace() for ch in model):
                 raise cfg.ConfigError("invalid memory model name")
             upd["INFRACHAT_MEMORY_MODEL"] = model or None
+        if "memory_embed_model" in b:
+            model = str(b["memory_embed_model"] or "").strip()
+            if len(model) > 200 or any(ch.isspace() for ch in model):
+                raise cfg.ConfigError("invalid embedding model name")
+            upd["INFRACHAT_MEMORY_EMBED_MODEL"] = model or None
         if "vision_provider" in b:
             prov = str(b["vision_provider"] or "").strip()
             if prov and prov not in provider_names():
@@ -2057,6 +2170,42 @@ async def memory_delete(fid: int):
         return _mem_error(exc)
     _audit_fact("fact.delete", f)
     return {"ok": True}
+
+
+@app.post("/api/memory/facts/{fid}/dispute")
+async def memory_dispute(fid: int, request: Request):
+    """Mark a fact as wrong ({"wrong": true}, the default) or clear the mark: a wrong fact is no longer given to the
+    model and is offered for deletion in the cleanup."""
+    b = await request.json() if await request.body() else {}
+    wrong = bool(b.get("wrong", True)) if isinstance(b, dict) else True
+    try:
+        f = await asyncio.to_thread(memory.MEMORY.dispute_fact, fid, current_user(), wrong)
+    except KeyError as exc:
+        return _mem_error(exc)
+    _audit_fact("fact.dispute" if wrong else "fact.confirm", f)
+    return {"fact": f}
+
+
+@app.get("/api/memory/cleanup")
+async def memory_cleanup():
+    """Suggested fixes: facts marked wrong, near-duplicates, general facts that belong to a known entity."""
+    return {"suggestions": await asyncio.to_thread(memory.MEMORY.cleanup, current_user())}
+
+
+@app.post("/api/memory/cleanup")
+async def memory_cleanup_apply(request: Request):
+    """Apply one suggestion: the body is its `op` ({"op": "delete", "fact": id} or {"op": "move", ...})."""
+    b = await request.json()
+    user = current_user()
+    before = memory.MEMORY.fact(int(b.get("fact") or 0), user) if isinstance(b, dict) else None
+    try:
+        r = await asyncio.to_thread(memory.MEMORY.apply_cleanup, b, user)
+    except (KeyError, ValueError, TypeError) as exc:
+        return _mem_error(exc)
+    if before:
+        _audit_fact("fact.delete" if b["op"] == "delete" else "fact.move", {**before, **(
+            {"entity": f"{before['entity']} → {b.get('entity')}"} if b["op"] == "move" else {})})
+    return r
 
 
 @app.put("/api/memory/entities/{eid}")

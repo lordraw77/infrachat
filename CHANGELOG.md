@@ -4,6 +4,26 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-11
+
+### Added
+- **Why each memory item was given.** The 🧠 list under a request says why every fact was chosen (*named in the request*, *general*, *about: certificati*, *linked to a host named*) and why every recipe and document was offered (shared words, the host it belongs to, similarity), so a model going off topic can be traced to what it was shown.
+- **👎 Wrong facts.** A fact can be marked wrong from the 🧠 list (↶ undoes it) or seen on the Memory page: it is no longer given to the model and is offered for deletion. Confirming it in a chat or editing it clears the mark; an old chat read again does not. `POST /api/memory/facts/{id}/dispute`, audit actions `fact.dispute`, `fact.confirm`.
+- **Memory › Cleanup.** Suggested fixes applied one at a time or all together: facts marked wrong, near-duplicates (same value under two attribute names, e.g. `ca_trust_debian_path` / `ca_trust_store_path_debian`), general facts that are about a known host (moved to it). `GET/POST /api/memory/cleanup`, audit action `fact.move`.
+- **Possibly outdated facts.** A fact not confirmed for 180 days (`INFRACHAT_MEMORY_STALE_DAYS`) shows **⏳ old** and is given to the model as *not confirmed since…: verify it*.
+- **🖥 Hosts: what was done on each server.** A new page lists the servers and, for each one, every command and tool call run on it through InfraChat (when, by whom, why, result, link to the chat), with an *only changes* filter (installs, edits, restarts… recognised from the command). The chat model can answer *"what was changed on X?"* with the new `host_history` tool. Tool calls are now audited with the hosts they acted on (`detail.hosts`, the label of the SSH server rather than its number, which can change); older entries are resolved with the current server list. `GET /api/hosts`, `GET /api/hosts/history`.
+- **Run a recipe on several servers.** *Memory › Recipes › ▶ run on hosts*: tick the servers, fill the parameters, and a new conversation applies the recipe to each server in turn (checking what is already in place, verifying, carrying on after a failure) and ends with a ✓/✗ table per server.
+- **📝 Incident / change report.** Under the last answer: the chat model writes a report of the conversation (summary, impact, timeline with the times of the commands from the audit trail, root cause, actions per host, resolution, follow-ups) in the conversation's language; copy it, download it as `.md`, or ask to save the fix as a recipe. `POST /api/chats/{id}/report`, audit action `chat/report`.
+- **Similarity model (optional).** An embedding model on the memory provider (`INFRACHAT_MEMORY_EMBED_MODEL`, e.g. `nomic-embed-text`; *Configuration › Models › Memory*) also offers recipes and documents close in meaning to the request, above `INFRACHAT_MEMORY_EMBED_MIN` (0.6). Vectors are cached in `memory.db`; on failure words are matched as before.
+
+### Changed
+- **Long conversations stay within the model's context.** Every step used to send the whole history again, with tool output of up to 20 000 characters each, so long chats overflowed small local models and got slow. Now the output of tools run for earlier requests is cut to its beginning and end, and when the conversation is still too long the oldest requests are left out (the model is told what they asked, every tool result keeps its call). The saved chat is unchanged. *Configuration › General › Conversation sent to the model per call* (`INFRACHAT_HISTORY_CHARS`; 40 000 characters with Ollama, 300 000 otherwise).
+- **General facts by topic.** Only the core `infrastructure` facts (proxy, DNS, gateway, domain, NTP, timezone) are given with every request; the others only when the request shares words with them (all of them while there are 12 or fewer). With a large memory this removes most of the noise (*36 of 179 facts* for a question about one host).
+- The 🧠 line says *limit reached* only when facts of the host named in the request were left out, the only case where raising the limit helps; otherwise it says how many less relevant facts were left out.
+
+### Upgrade notes
+- `memory.db` gains two columns (facts marked wrong) and an `embeddings` table, added automatically at the first start.
+
 ## [1.11.1] - 2026-12-11
 
 ### Fixed

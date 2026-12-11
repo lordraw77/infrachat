@@ -22,6 +22,7 @@ The page has five tabs.
 | **Long-term memory** | Learn facts about the infrastructure from the conversations and give the relevant ones to the model. See [Memory](memory.md). Variable: `INFRACHAT_MEMORY` (`1`/`0`). |
 | **Memory given to the model per request** | At most this many facts and characters of memory in each request (default `60` / `6000`). Raise for large infrastructures and big-context models. Variables: `INFRACHAT_MEMORY_FACTS` (`1`-`1000`), `INFRACHAT_MEMORY_CHARS` (`500`-`200000`). |
 | **Conversation read per extraction call** | Long chats are read by the memory extractor in pieces of this many characters. Empty = automatic (`8000` with Ollama, `24000` otherwise). Variable: `INFRACHAT_MEMORY_CHUNK`. |
+| **Conversation sent to the model per call** | Above this many characters the output of tools run for earlier requests is cut to its beginning and end, then the oldest requests are left out; the saved chat is unchanged. Empty = automatic (`40000` with Ollama, `300000` otherwise). Variable: `INFRACHAT_HISTORY_CHARS`. |
 | **Attached files: text given to the model per message** | Characters of attached files (logs, configs, PDF, Word) added to a message, shared among its files. Empty = automatic (`8000` with Ollama, `60000` otherwise). Variable: `INFRACHAT_ATTACH_CHARS`. |
 | **Allowed origins (reverse proxy)** | Browser origins accepted in addition to the one matching the `Host` header. See [Reverse proxy](reverse-proxy.md). Variable: `INFRACHAT_ALLOWED_ORIGINS`. |
 
@@ -140,6 +141,10 @@ Defaults are in parentheses.
 | `INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL` | Provider and model that extract facts (default: the chat ones) |
 | `INFRACHAT_VISION_PROVIDER`, `INFRACHAT_VISION_MODEL` | Model that reads attached images (empty = automatic, see *Models*) |
 | `INFRACHAT_ATTACH_CHARS` | Characters of attached files given to the model per message (`8000` with Ollama, `60000` otherwise) |
+| `INFRACHAT_HISTORY_CHARS` | Characters of conversation sent to the chat model per call (`40000` with Ollama, `300000` otherwise) |
+| `INFRACHAT_MEMORY_EMBED_MODEL` | Embedding model on the memory provider that matches recipes and documents by meaning (empty = words only; also in *Models*) |
+| `INFRACHAT_MEMORY_EMBED_MIN` | Similarity (0-1) above which a recipe or document matches (`0.6`) |
+| `INFRACHAT_MEMORY_STALE_DAYS` | Days after which an unconfirmed fact is shown as possibly outdated (`180`) |
 | `INFRACHAT_MEMORY_CHUNK` | Characters of conversation per extraction call (`8000` with Ollama, whose default context is 4096 tokens; `24000` otherwise) |
 | `INFRACHAT_MCP_NETWORK` | Docker network for the MCP containers, e.g. `host` if the bridge NAT does not work |
 | `INFRACHAT_MCP_INIT_TIMEOUT` | Seconds to wait for an MCP to start, including the image pull (`300`) |

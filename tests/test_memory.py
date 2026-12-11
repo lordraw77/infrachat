@@ -382,3 +382,114 @@ def test_memory_limits_are_configurable(sv, mem, monkeypatch):
     assert c.put("/api/config/settings", json={"memory_chars": "abc"}).status_code == 400
     m = c.put("/api/config/settings", json={"memory_facts": "", "memory_chars": ""}).json()["settings"]["memory"]
     assert (m["facts"], m["chars"]) == (60, 6000)   # empty = default
+
+
+# ── 1.12: relevance by topic, reasons, cleanup, disputes, staleness, embeddings ──
+def _many_general(mem, n=20):
+    mem.save("infrastructure", "http_proxy", "http://proxy.lan:3128")
+    mem.save("infrastructure", "dns_servers", "10.0.0.53")
+    mem.save("infrastructure", "ca_certificates", "corp-root.crt, corp-issuing.crt")
+    mem.save("infrastructure", "convention_patroni_dcs", "Patroni uses etcd as DCS")
+    for i in range(n):
+        mem.save("infrastructure", f"setting_{i:02d}", f"value {i}")
+
+
+def test_general_facts_only_core_and_on_topic(mem):
+    _many_general(mem)
+    mem.save("vmpydev05", "os", "Rocky 9", kind="vm")
+    got = mem.relevant("u", "controlla se c'è maven su vmpydev05")
+    assert [(f["entity"], f["attribute"], f["why"]) for f in got] == [
+        ("vmpydev05", "os", "named"),
+        ("infrastructure", "dns_servers", "general"), ("infrastructure", "http_proxy", "general")]
+    got = mem.relevant("u", "installa i certificati su vmpydev05")
+    topic = [f for f in got if f["why"] == "topic"]
+    assert [f["attribute"] for f in topic] == ["ca_certificates"] and topic[0]["match"] == ["certificati"]
+    assert "setting_00" not in {f["attribute"] for f in got}
+
+
+def test_limit_info_tells_whether_the_named_host_was_cut(mem):
+    _many_general(mem, 0)
+    for i in range(6):
+        mem.save("web-01", f"port_{i}", str(8000 + i), single=False)
+    info: dict = {}
+    mem.relevant("u", "check web-01", 3, 100000, info=info)
+    assert info["named_available"] == 6 and info["named_given"] == 3
+
+
+def test_dispute_hides_a_fact_until_confirmed(mem):
+    fid = mem.save("web-01", "ip", "10.0.0.9")["id"]
+    mem.dispute_fact(fid, "alice")
+    assert mem.fact(fid, "")["disputed"] and mem.fact(fid, "")["disputed_by"] == "alice"
+    assert mem.relevant("u", "web-01") == []
+    assert mem.save("web-01", "ip", "10.0.0.9", source="extract")["action"] == "unchanged"
+    assert mem.fact(fid, "")["disputed"]                       # an old chat read again does not confirm it
+    mem.save("web-01", "ip", "10.0.0.9", source="chat")        # checked again in a chat
+    assert not mem.fact(fid, "")["disputed"] and mem.relevant("u", "web-01")
+
+
+def test_stale_facts_are_flagged(mem, monkeypatch):
+    fid = mem.save("web-01", "ip", "10.0.0.9")["id"]
+    mem._write(lambda c: c.execute("UPDATE facts SET updated=? WHERE id=?", (time.time() - 400 * 86400, fid)))
+    f = mem.relevant("u", "web-01")[0]
+    assert f["stale"]
+    from memory import prompt_section
+    assert "not confirmed since" in prompt_section([f])
+    monkeypatch.setenv("INFRACHAT_MEMORY_STALE_DAYS", "1000")
+    assert not mem.fact(fid, "")["stale"]
+
+
+def test_cleanup_suggestions_and_apply(sv, mem):
+    mem.save("infrastructure", "ca_trust_debian_path", "/usr/local/share/ca-certificates/")
+    mem.save("infrastructure", "ca_trust_store_path_debian", "/usr/local/share/ca-certificates/")
+    mem.save("infrastructure", "ceph", "enabled")
+    mem.save("infrastructure", "ha", "enabled")                # same value, unrelated attributes: not a duplicate
+    mem.save("docker-01", "ip", "10.0.0.5")
+    mv = mem.save("infrastructure", "docker_01_os", "Debian 12")["id"]
+    bad = mem.save("web-01", "ip", "10.0.0.9")["id"]
+    mem.dispute_fact(bad, "bob")
+    c = TestClient(sv.app)
+    sug = c.get("/api/memory/cleanup").json()["suggestions"]
+    assert [x["type"] for x in sug] == ["wrong", "duplicate", "move"]
+    assert sug[1]["facts"][1]["attribute"] == "ca_trust_debian_path" or sug[1]["facts"][1]["attribute"] == "ca_trust_store_path_debian"
+    assert sug[2]["op"] == {"op": "move", "fact": mv, "entity": "docker-01", "attribute": "os"}
+    for x in sug:
+        assert c.post("/api/memory/cleanup", json=x["op"]).status_code == 200
+    assert c.get("/api/memory/cleanup").json()["suggestions"] == []
+    assert mem.fact(mv, "")["entity"] == "docker-01" and mem.fact(bad, "") is None
+    assert c.post("/api/memory/cleanup", json={"op": "drop"}).status_code == 400
+
+
+def test_dispute_endpoint(sv, mem):
+    fid = mem.save("web-01", "ip", "10.0.0.9")["id"]
+    c = TestClient(sv.app)
+    assert c.post(f"/api/memory/facts/{fid}/dispute", json={}).json()["fact"]["disputed"]
+    assert not c.post(f"/api/memory/facts/{fid}/dispute", json={"wrong": False}).json()["fact"]["disputed"]
+    assert c.post("/api/memory/facts/999/dispute", json={}).status_code == 404
+
+
+def test_embeddings_match_by_meaning_and_are_cached(mem):
+    p = mem.save_recipe("Install Apache Maven", "1. dnf install maven", goal="Java build tool")
+    mem.save_recipe("Extend a disk", "1. lvextend", goal="grow a logical volume")
+    calls = []
+
+    def embed(texts):
+        calls.append(len(texts))
+        return [[1.0, 0.0] if ("maven" in t.lower() or "build" in t.lower()) else [0.0, 1.0] for t in texts]
+
+    got = mem.relevant_recipes("", "come compilo il progetto java? (build)", embedder=("fake", embed))
+    assert [r["id"] for r in got] == [p["id"]] and got[0]["why"]["similar"] == 1.0
+    mem.relevant_recipes("", "build", embedder=("fake", embed))
+    assert calls == [3, 1]                                       # recipe vectors cached, only the request embedded
+    boom = ("fake2", lambda texts: (_ for _ in ()).throw(RuntimeError("down")))
+    assert mem.relevant_recipes("", "lvextend the disk", embedder=boom)[0]["name"] == "Extend a disk"   # words still match
+
+
+def test_recipe_and_document_reasons(mem):
+    mem.save_recipe("Configure system proxy", "1. x", goal="HTTP proxy", tags="proxy")
+    eid_doc = mem.save_document("corp-ca.crt", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+                                entity="proxy-01", description="Root CA")["id"]
+    r = mem.relevant_recipes("", "configura il proxy")[0]
+    assert r["why"] == {"match": ["configura", "proxy"]}
+    ent = mem.document(eid_doc, "")["entity_id"]
+    d = mem.relevant_documents("", "riavvia il servizio", {ent})[0]
+    assert d["why"] == {"of": "proxy-01"}

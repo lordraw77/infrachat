@@ -7,6 +7,7 @@ import { ProfilePage } from './profile';
 import { UsersPage } from './users';
 import { AuditPage } from './audit';
 import { MemoryPage } from './memory';
+import { HostsPage } from './hosts';
 
 interface Item {
   kind: 'user' | 'bot' | 'err' | 'step' | 'meta' | 'memory';
@@ -103,10 +104,41 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random
 @Component({
   selector: 'app-root',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ConfigPage, LoginPage, ProfilePage, UsersPage, AuditPage, MemoryPage],
+  imports: [ConfigPage, LoginPage, ProfilePage, UsersPage, AuditPage, MemoryPage, HostsPage],
   templateUrl: './app.html',
 })
 export class App {
+  /** Why the memory gave a fact to the model, in words. */
+  factWhy(f: MemUsed): string {
+    switch (f.why) {
+      case 'named': return 'named in the request';
+      case 'linked': return 'linked to a host named in the request';
+      case 'general': return 'general fact, given with every request';
+      case 'topic': return 'about: ' + (f.match ?? []).join(', ');
+      default: return '';
+    }
+  }
+
+  /** Why a recipe or document was offered. */
+  refWhy(r: MemRef): string {
+    const w = r.why ?? {};
+    return [w.of ? 'of ' + w.of : '', w.match?.length ? 'words: ' + w.match.join(', ') : '',
+      w.similar !== undefined ? 'similar in meaning (' + Math.round(w.similar * 100) + '%)' : ''].filter(Boolean).join(' · ');
+  }
+
+  staleTitle(f: MemUsed): string {
+    return 'not confirmed since ' + (f.updated ? new Date(f.updated * 1000).toLocaleDateString() : 'a long time') + ': possibly outdated';
+  }
+
+  async markWrong(f: MemUsed) {
+    const undo = this.wrongFacts().has(f.id);
+    if (!undo && !confirm(`Mark "${f.entity} · ${f.attribute} = ${f.value}" as wrong? It will no longer be given to the model and will be offered for deletion in Memory › Cleanup.`)) return;
+    try {
+      await this.api.disputeFact(f.id, !undo);
+      this.wrongFacts.update(s => { const n = new Set(s); if (undo) n.delete(f.id); else n.add(f.id); return n; });
+    } catch (e) { alert((e as Error).message); }
+  }
+
   private api = inject(ApiService);
 
   status = signal<Status | null>(null);
@@ -125,7 +157,9 @@ export class App {
   readonly sizeLabel = sizeLabel;
   theme = signal<Theme>(this.loadTheme());
   themeLabel = computed(() => THEME_LABEL[this.theme()]);
-  view = signal<'chat' | 'config' | 'profile' | 'users' | 'audit' | 'memory'>('chat');
+  view = signal<'chat' | 'config' | 'profile' | 'users' | 'audit' | 'memory' | 'hosts'>('chat');
+  /** Memory facts marked wrong from the 🧠 list of a request. */
+  wrongFacts = signal<ReadonlySet<number>>(new Set());
   authCfg = signal<AuthConfig | null>(null);
   user = signal<User | null>(null);   // null = not signed in (while authentication is on)
   ready = signal(false);
@@ -144,7 +178,7 @@ export class App {
   });
 
   sid = signal(uuid());
-  private show(id: string, st: ChatState) { this.states.set(id, st); this.sid.set(id); this.cur.set(st); this.stick = true; }
+  private show(id: string, st: ChatState) { this.states.set(id, st); this.sid.set(id); this.cur.set(st); this.stick = true; this.report.set(null); }
   private stick = true;                // the view follows new content while it is at the bottom
   atBottom = signal(true);
   active = signal(0);                   // index in marks() of the message at the top of the view
@@ -353,6 +387,45 @@ export class App {
     catch (e) { this.push({ kind: 'err', text: (e as Error).message }); await this.refresh().catch(() => undefined); }
   }
 
+  report = signal<{ loading: boolean; markdown?: string; html?: string; error?: string; model?: string; title?: string } | null>(null);
+
+  async makeReport() {
+    const id = this.sid();
+    this.report.set({ loading: true });
+    try {
+      const r = await this.api.chatReport(id);
+      if (this.sid() === id) this.report.set({ loading: false, markdown: r.markdown, html: md(r.markdown), model: r.model, title: r.title });
+    } catch (e) { this.report.set({ loading: false, error: (e as Error).message }); }
+  }
+
+  copyReport() { const r = this.report(); if (r?.markdown) this.copy(r.markdown, 'report'); }
+
+  downloadReport() {
+    const r = this.report();
+    if (!r?.markdown) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([r.markdown], { type: 'text/markdown' }));
+    a.download = `report-${(r.title || 'chat').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 50)}-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  /** Ask the model, in this chat, to save the fix as a recipe. */
+  reportToRecipe() {
+    this.report.set(null);
+    this.draft.set('Save the fix or configuration done in this conversation as a recipe with recipe_save: generic, with '
+      + '{{parameters}} instead of host-specific values, the exact commands and files, and how to verify it.');
+    setTimeout(() => this.submit());
+  }
+
+  /** Start a request in a new conversation (from another page: a recipe to apply to servers, a report…). */
+  startInNewChat(text: string) {
+    this.view.set('chat');
+    this.newChat();
+    this.draft.set(text);
+    setTimeout(() => this.submit());
+  }
+
   newChat() {
     this.show(uuid(), new ChatState());   // a request still running in another chat carries on in the background
   }
@@ -457,10 +530,14 @@ export class App {
       case 'memory': {
         const more = (e.data.available ?? 0) > e.data.facts;
         const rec = e.data.recipes ?? [], docs = e.data.documents ?? [];
-        const text = `🧠 ${e.data.facts}${more ? ' of ' + e.data.available : ''} fact${e.data.facts === 1 && !more ? '' : 's'}`
+        // raising the limit helps only when the facts of the host asked about were cut; less relevant ones are noise
+        const cut = (e.data.named_given ?? 0) < (e.data.named_available ?? 0);
+        const left = (e.data.available ?? 0) - e.data.facts;
+        const text = `🧠 ${e.data.facts} fact${e.data.facts === 1 ? '' : 's'}`
           + (rec.length ? ` · ${rec.length} recipe${rec.length === 1 ? '' : 's'}` : '')
           + (docs.length ? ` · ${docs.length} document${docs.length === 1 ? '' : 's'}` : '') + ' from memory'
-          + (more ? ' (fact limit reached: raise it in Configuration › General)' : '');
+          + (cut ? ` (limit reached: ${e.data.named_available! - e.data.named_given!} facts of the host you named left out, raise it in Configuration › General)`
+            : more ? ` (${left} less relevant left out)` : '');
         const groups = new Map<string, MemUsed[]>();
         for (const f of e.data.items ?? []) groups.set(f.entity, [...(groups.get(f.entity) ?? []), f]);
         st.push(groups.size || rec.length || docs.length

@@ -62,6 +62,7 @@
   <button (click)="newChat(); view.set('chat')">New conversation</button>
   <button class="navbtn" (click)="view.set(view() === 'config' ? 'chat' : 'config')">{{ view() === 'config' ? '← Chat' : '⚙ Configuration' }}</button>
   <button class="navbtn" (click)="view.set(view() === 'memory' ? 'chat' : 'memory')">{{ view() === 'memory' ? '← Chat' : '🧠 Memory' }}</button>
+  <button class="navbtn" (click)="view.set(view() === 'hosts' ? 'chat' : 'hosts')">{{ view() === 'hosts' ? '← Chat' : '🖥 Hosts' }}</button>
   <button class="navbtn" (click)="view.set(view() === 'audit' ? 'chat' : 'audit')">{{ view() === 'audit' ? '← Chat' : '🕘 Audit trail' }}</button>
   @if (authCfg()?.auth) {
     <button class="navbtn" (click)="view.set(view() === 'users' ? 'chat' : 'users')">{{ view() === 'users' ? '← Chat' : '👥 Users' }}</button>
@@ -91,11 +92,27 @@
 } @else if (view() === 'users') {
   <div class="cfgwrap"><app-users (close)="view.set('chat')" /></div>
 } @else if (view() === 'memory') {
-  <div class="cfgwrap"><app-memory (close)="view.set('chat')" /></div>
+  <div class="cfgwrap"><app-memory (close)="view.set('chat')" (run)="startInNewChat($event)" /></div>
+} @else if (view() === 'hosts') {
+  <div class="cfgwrap"><app-hosts (close)="view.set('chat')" (openChat)="view.set('chat'); openChat($event)" /></div>
 } @else if (view() === 'audit') {
   <div class="cfgwrap"><app-audit (close)="view.set('chat')" /></div>
 } @else {
-  <div class="logwrap">
+  @if (report(); as r) {
+  <div class="reportbox card">
+    <div class="row"><b>📝 Report</b>@if (r.model) { <span class="meta">written by {{ r.model }} — check it before sharing</span> }<span class="grow"></span>
+      @if (!r.loading && !r.error) {
+        <button type="button" class="mini" (click)="copyReport()">{{ copied() === 'report' ? '✓ copied' : '⧉ copy' }}</button>
+        <button type="button" class="mini" (click)="downloadReport()">⬇ .md</button>
+        <button type="button" class="mini" (click)="reportToRecipe()" title="Ask the model to save the fix of this conversation as a reusable recipe">↻ save the fix as a recipe</button>
+      }
+      <button type="button" class="mini" (click)="report.set(null)">✕</button></div>
+    @if (r.loading) { <div class="meta">⏳ writing the report… (one model call, it can take a while with a local model)</div> }
+    @else if (r.error) { <div class="note bad">{{ r.error }}</div> }
+    @else { <div class="reportbody" [innerHTML]="r.html"></div> }
+  </div>
+}
+<div class="logwrap">
   <div id="log" #log (scroll)="onScroll()">
     @for (i of items(); track $index) {
       @switch (i.kind) {
@@ -116,6 +133,8 @@
           <div class="copies">
             <button type="button" class="copy" (click)="copyAnswer(i, $index)" title="Copy this answer as markdown">{{ copied() === 'a' + $index ? '✓ copied' : '⧉ copy answer' }}</button>
             <button type="button" class="copy" (click)="copyChat()" title="Copy the whole conversation as markdown">{{ copied() === 'chat' ? '✓ copied' : '⧉ copy chat' }}</button>
+            @if ($last && !busy()) { <button type="button" class="copy" (click)="makeReport()" [disabled]="report()?.loading"
+              title="Write an incident / change report of this conversation: problem, cause, commands run, resolution, follow-ups">📝 report</button> }
           </div></div> }
         @case ('err') { <div class="msg bot err" [attr.data-i]="$index">{{ i.text }}</div> }
         @case ('meta') { <div class="meta">{{ i.text }}</div> }
@@ -125,18 +144,22 @@
             <table class="kv mono">
               @for (g of i.facts; track g.entity) {
                 @for (f of g.items; track f.id; let first = $first) {
-                  <tr><td>{{ first ? g.entity : '' }}</td><td>{{ f.attribute }}</td>
-                    <td>{{ f.value }}@if (f.private) { <span title="private: only you see it"> 🔒</span> }</td></tr>
+                  <tr [class.wrong]="wrongFacts().has(f.id)"><td>{{ first ? g.entity : '' }}</td><td>{{ f.attribute }}</td>
+                    <td>{{ f.value }}@if (f.private) { <span title="private: only you see it"> 🔒</span> }
+                      @if (f.stale) { <span class="badge" [title]="staleTitle(f)">⏳ old</span> }</td>
+                    <td class="meta why">{{ factWhy(f) }}</td>
+                    <td><button type="button" class="mini" [title]="wrongFacts().has(f.id) ? 'Undo: the fact is right' : 'This fact is wrong'"
+                      (click)="markWrong(f)">{{ wrongFacts().has(f.id) ? '↶' : '👎' }}</button></td></tr>
                 }
               }
             </table>
             @if (i.recipes?.length) {
               <div class="meta">recipes offered:</div>
-              <ul class="memlist">@for (r of i.recipes; track r.id) { <li><span class="mono">R#{{ r.id }}</span> {{ r.name }}@if (r.goal) { <span class="meta"> — {{ r.goal }}</span> }</li> }</ul>
+              <ul class="memlist">@for (r of i.recipes; track r.id) { <li><span class="mono">R#{{ r.id }}</span> {{ r.name }}@if (r.goal) { <span class="meta"> — {{ r.goal }}</span> }@if (refWhy(r)) { <span class="meta why"> · {{ refWhy(r) }}</span> }</li> }</ul>
             }
             @if (i.documents?.length) {
               <div class="meta">documents offered:</div>
-              <ul class="memlist">@for (d of i.documents; track d.id) { <li><span class="mono">D#{{ d.id }} {{ d.name }}</span> <span class="meta">({{ d.kind }})</span></li> }</ul>
+              <ul class="memlist">@for (d of i.documents; track d.id) { <li><span class="mono">D#{{ d.id }} {{ d.name }}</span> <span class="meta">({{ d.kind }})</span>@if (refWhy(d)) { <span class="meta why"> · {{ refWhy(d) }}</span> }</li> }</ul>
             }
             <button type="button" class="mini" (click)="view.set('memory')">open the Memory page</button>
           </details>

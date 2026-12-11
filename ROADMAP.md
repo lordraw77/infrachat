@@ -18,10 +18,9 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 | # | Item | Priority | Effort | Details |
 | --- | --- | --- | --- | --- |
-| P1 | Unbounded conversation history | P1 | M | Every round re-sends the whole history, including tool results of up to 20,000 characters each, so long chats overflow the context window and get slow and expensive. Trim or summarize old tool results, cap by estimated tokens, and keep the newest rounds intact. |
 | P3 | Tool calls run sequentially | P2 | S | The MCP client supports concurrent requests by id. Run the independent tool calls of one round in parallel (keep the order of the results). |
 | P4 | Chat list parses every file | P2 | M | `/api/chats` reads and parses the full JSON (history and events) of every chat on each call, and the new search does it for the text of every chat. Keep a small index with id, title and updated time, and update it in `save_chat`. `save_chat` also rewrites the whole file each turn; consider append-only storage. |
-| P6 | Context-size awareness per model | P3 | M | Read the context window of the selected model (Ollama `show`, provider metadata) and use it for the trimming in P1. |
+| P6 | Context-size awareness per model | P3 | M | Read the context window of the selected model (Ollama `show`, provider metadata) and use it as the default conversation size (`INFRACHAT_HISTORY_CHARS`, trimming added in 1.12.0). |
 
 ## Missing features
 
@@ -36,6 +35,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.12.0:** long conversations trimmed to the model's context (P1), 🖥 Hosts page (what was done on each server), recipes run on several servers, incident reports from a chat; general facts by topic, why each memory item was given, 👎 wrong facts, Memory › Cleanup, possibly outdated facts, optional similarity model for recipes and documents.
 - **1.11.1:** the memory given to the model follows the host named in the newest message; only matching recipes and documents are offered.
 - **1.11.0:** recipes (reusable configuration procedures written and replayed by the model) and documents (e.g. a proxy's CA) in the memory; the history is read again when the extractor learns something new.
 - **1.10.0:** files and images in the chat (text, PDF, Word, screenshots read by a vision model); Models tab; memory export/import, a navigable graph, configurable memory size, the facts used shown in the chat.

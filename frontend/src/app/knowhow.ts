@@ -60,10 +60,37 @@ const paramsText = (r: MemRecipe) => r.params.map(p => p.name + (p.description ?
           @if (r.uses) { <span class="meta" [title]="'last used ' + when(r.last_used)">used {{ r.uses }}×</span> }
           <span class="grow"></span>
           <button type="button" class="mini" (click)="toggle(r.id)">{{ open() === r.id ? '▾ hide' : '▸ show' }}</button>
+          <button type="button" class="mini primary" title="Apply this recipe to one or more servers, with a report per host" (click)="startRun(r)">▶ run on hosts</button>
           <button type="button" class="mini" title="Edit" (click)="edit(r)">✎</button>
           <button type="button" class="mini" [title]="r.private ? 'Share with everyone' : 'Make private'" (click)="togglePrivate(r)">{{ r.private ? '🌐' : '🔒' }}</button>
           <button type="button" class="mini danger" title="Delete" (click)="remove(r)">✕</button>
         </div>
+        @if (running() === r.id) {
+          <div class="card runform">
+            <div class="meta">Choose the servers and the parameters: a new conversation starts and the model applies the
+              recipe to each server in turn (checking first what is already in place), then reports ✓/✗ per host.</div>
+            <div class="row hostpick">
+              @for (s of servers(); track s.id) {
+                <label class="check"><input type="checkbox" [checked]="picked().has(s.id)" (change)="togglePick(s.id)">
+                  {{ s.label }}<span class="meta"> ({{ s.host }})</span></label>
+              } @empty { <span class="meta">no SSH servers configured (Configuration › SSH servers)</span> }
+            </div>
+            @if (servers().length > 1) {
+              <div class="row"><button type="button" class="mini" (click)="pickAll()">select all</button>
+                <button type="button" class="mini" (click)="pickNone()">none</button></div>
+            }
+            @for (p of r.params; track p.name) {
+              <label class="meta">{{ p.name }}@if (p.description) { — {{ p.description }} }
+                <input [(ngModel)]="params[p.name]" [placeholder]="p.example || 'ask me / take it from the memory'" [attr.aria-label]="p.name"></label>
+            }
+            @if (picked().size > 5) { <div class="meta">⚠ many servers in one request can hit the tool-round limit
+              (Configuration › General): raise it or run the recipe in smaller groups.</div> }
+            <div class="row">
+              <button type="button" class="primary" [disabled]="!picked().size" (click)="launch(r)">Start on {{ picked().size }} host{{ picked().size === 1 ? '' : 's' }}</button>
+              <button type="button" (click)="running.set(0)">Cancel</button>
+            </div>
+          </div>
+        }
         @if (r.goal) { <div>{{ r.goal }}</div> }
         <div class="meta">
           @if (r.applies_to) { <span>for: {{ r.applies_to }}</span> }
@@ -84,6 +111,12 @@ const paramsText = (r: MemRecipe) => r.params.map(p => p.name + (p.description ?
 export class RecipesPanel {
   private api = inject(ApiService);
   changed = output<void>();
+  /** A request to start in a new conversation (apply a recipe to servers). */
+  run = output<string>();
+  running = signal(0);
+  servers = signal<{ id: string; label: string; host: string }[]>([]);
+  picked = signal<ReadonlySet<string>>(new Set());
+  params: Record<string, string> = {};
   recipes = signal<MemRecipe[]>([]);
   loaded = signal(false);
   open = signal(0);
@@ -103,6 +136,42 @@ export class RecipesPanel {
   async load() {
     try { this.recipes.set((await this.api.recipes(this.q.trim())).recipes); this.loaded.set(true); }
     catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+  }
+
+  async startRun(r: MemRecipe) {
+    this.params = Object.fromEntries(r.params.map(p => [p.name, '']));
+    this.picked.set(new Set());
+    this.running.set(r.id);
+    try {
+      // the status lists the SSH servers as `server_id="1" label="web" host="10.0.0.5" …`
+      const lines = (await this.api.status()).servers ?? [];
+      this.servers.set(lines.map(l => {
+        const f = Object.fromEntries([...l.matchAll(/(\w+)="([^"]*)"/g)].map(m => [m[1], m[2]]));
+        return { id: f['server_id'] ?? '', label: f['label'] ?? f['host'] ?? '', host: f['host'] ?? '' };
+      }).filter(s => s.id));
+    } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+  }
+  togglePick(id: string) { this.picked.update(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; }); }
+  pickAll() { this.picked.set(new Set(this.servers().map(s => s.id))); }
+  pickNone() { this.picked.set(new Set()); }
+
+  launch(r: MemRecipe) {
+    const hosts = this.servers().filter(s => this.picked().has(s.id)).map(s => `${s.label} (server_id ${s.id})`);
+    const given = Object.entries(this.params).filter(([, v]) => v.trim()).map(([k, v]) => `${k} = ${v.trim()}`);
+    const missing = r.params.map(p => p.name).filter(n => !this.params[n]?.trim());
+    let lang = '';
+    try { lang = new Intl.DisplayNames(['en'], { type: 'language' }).of(navigator.language.split('-')[0]) ?? ''; } catch { /* default */ }
+    this.run.emit([
+      `Apply the recipe R#${r.id} "${r.name}" to these servers, one at a time: ${hosts.join(', ')}.`,
+      given.length ? `Parameters: ${given.join('; ')}.` : '',
+      missing.length ? `Parameters not given (${missing.join(', ')}): take them from the memory, or ask me before starting.` : '',
+      'Get the recipe with recipe_find first. For each server: check what is already in place, run the steps adapted to it '
+        + '(OS, paths, versions), then run the verification. If a server fails, note why and go on with the next one.',
+      'At the end write a table: server | result (✓ done / ✓ already in place / ✗ failed) | notes. '
+        + 'If you had to fix or adapt the recipe, save the improved version with recipe_save (same name).',
+      lang && lang !== 'English' ? `Write your messages and the report in ${lang}.` : '',
+    ].filter(Boolean).join('\n'));
+    this.running.set(0);
   }
 
   startNew() { this.f = emptyRecipe(); this.editing.set(0); }

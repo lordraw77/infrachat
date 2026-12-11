@@ -84,6 +84,64 @@ DEFAULT_LLM_TIMEOUT = 600.0
 MAX_LLM_TIMEOUT = 86400
 
 
+OLD_TOOL_KEEP = 800   # characters kept of a tool result from an earlier request
+
+
+def _msg_size(m: dict) -> int:
+    return len(str(m.get("content") or "")) + sum(len(str(tc.get("function", {}).get("arguments", "")))
+                                                    for tc in m.get("tool_calls") or [])
+
+
+def _shorten(text: str, keep: int, why: str) -> str:
+    if len(text) <= keep:
+        return text
+    head, tail = text[:keep * 2 // 3], text[-(keep // 3):]
+    return f"{head}\n…[{len(text) - len(head) - len(tail)} characters of {why} left out: run the tool again if you need them]…\n{tail}"
+
+
+def compact_history(history: list[dict], budget: int) -> tuple[list[dict], dict]:
+    """The history to send to the model, within about `budget` characters. The saved history is not changed.
+
+    1. Tool results of earlier requests are cut to their beginning and end (they were already used to answer).
+    2. While still too long, the oldest requests are dropped whole (a request with its tool calls and answer,
+       so every tool result keeps its call); a note lists what the user asked in them.
+    3. If the current request alone is too long, its older tool results are cut too (the last two stay whole).
+    Returns (messages, {"shortened": n, "dropped": n})."""
+    msgs = [dict(m) for m in history]
+    stats = {"shortened": 0, "dropped": 0}
+    users = [i for i, m in enumerate(msgs) if m.get("role") == "user"]
+    current = users[-1] if users else 0
+    for m in msgs[:current]:
+        text = str(m.get("content") or "")
+        if m.get("role") == "tool" and len(text) > OLD_TOOL_KEEP:
+            m["content"] = _shorten(text, OLD_TOOL_KEEP, "an earlier tool result")
+            stats["shortened"] += 1
+    size = sum(_msg_size(m) for m in msgs)
+    k = 0
+    while size > budget and k < len(users) - 1:
+        size -= sum(_msg_size(m) for m in msgs[users[k]:users[k + 1]])
+        k += 1
+    if k:
+        asked = [str(msgs[i].get("content") or "").strip().replace("\n", " ")[:200] for i in users[:k]]
+        note = {"role": "user", "content": f"[{users[k]} earlier messages of this conversation were left out to fit "
+                                           "the model's context. Earlier requests: " + " | ".join(asked) + "]"}
+        stats["dropped"] = users[k]
+        msgs = [note] + msgs[users[k]:]
+        current = current - users[k] + 1
+        size += _msg_size(note)
+    if size > budget:
+        tools = [i for i in range(current, len(msgs)) if msgs[i].get("role") == "tool"][:-2]
+        for i in tools:
+            if size <= budget:
+                break
+            text = str(msgs[i].get("content") or "")
+            if len(text) > OLD_TOOL_KEEP:
+                msgs[i]["content"] = _shorten(text, OLD_TOOL_KEEP, "this tool result")
+                size -= len(text) - len(msgs[i]["content"])
+                stats["shortened"] += 1
+    return msgs, stats
+
+
 def llm_timeout() -> float:
     """Seconds to wait for the model provider (INFRACHAT_LLM_TIMEOUT, default 600).
 

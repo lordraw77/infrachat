@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ApiService, MemEntity, MemFact, MemFactInput, MemGraph, MemStatus } from './api.service';
+import { ApiService, MemEntity, MemFact, MemFactInput, MemGraph, MemStatus, MemSuggestion } from './api.service';
 import { DocumentsPanel, RecipesPanel } from './knowhow';
 
 interface GNode { id: number; name: string; kind: string; facts: number; x: number; y: number }
@@ -133,12 +133,36 @@ function layout(g: MemGraph, linkedOnly: boolean): { nodes: GNode[]; edges: GEdg
         <button type="button" class="tab" [class.active]="mode() === 'recipes'" (click)="mode.set('recipes')">Recipes</button>
         <button type="button" class="tab" [class.active]="mode() === 'documents'" (click)="mode.set('documents')">Documents</button>
         <button type="button" class="tab" [class.active]="mode() === 'graph'" (click)="showGraph()">Graph</button>
+        <button type="button" class="tab" [class.active]="mode() === 'cleanup'" (click)="showCleanup()">Cleanup{{ sugg()?.length ? ' (' + sugg()!.length + ')' : '' }}</button>
       </div>
 
-      @if (mode() === 'recipes') { <app-recipes (changed)="status()" /> }
+      @if (mode() === 'recipes') { <app-recipes (changed)="status()" (run)="run.emit($event)" /> }
       @if (mode() === 'documents') { <app-documents (changed)="status()" /> }
 
       @if (mode() === 'recipes' || mode() === 'documents') {
+      } @else if (mode() === 'cleanup') {
+        <div class="meta">Suggested fixes: facts marked 👎 wrong, near-duplicates (same value under two names) and general
+          facts that are really about one host. Nothing changes until you apply a suggestion.</div>
+        @if (sugg(); as list) {
+          @if (list.length) {
+            <div class="row"><span class="grow"></span>
+              <button type="button" [disabled]="busy()" (click)="applyAll()">Apply all {{ list.length }}</button></div>
+            @for (x of list; track x.op.fact) {
+              <div class="card sugg">
+                <span class="badge">{{ x.type === 'wrong' ? '👎 wrong' : x.type === 'duplicate' ? 'duplicate' : 'misplaced' }}</span>
+                <div class="grow">
+                  @for (f of x.facts; track f.id; let i = $index) {
+                    <div class="mono" [class.meta]="x.type === 'duplicate' && i === 0">{{ f.entity }} · {{ f.attribute }} = {{ f.value }}
+                      @if (x.type === 'duplicate') { <span class="meta">{{ i === 0 ? '(kept)' : '(removed)' }}</span> }</div>
+                  }
+                  <div class="meta">{{ x.text }}</div>
+                </div>
+                <button type="button" class="mini primary" [disabled]="busy()" (click)="applyOne(x)">{{ x.op.op === 'move' ? 'Move' : 'Delete' }}</button>
+                @if (x.type === 'wrong') { <button type="button" class="mini" [disabled]="busy()" (click)="confirmRight(x.op.fact)" title="The fact is right after all: give it to the model again">It's right</button> }
+              </div>
+            }
+          } @else { <div class="meta">nothing to clean up 👍</div> }
+        } @else { <div class="meta">loading…</div> }
       } @else if (mode() === 'list') {
         <form class="card auditbar" (submit)="$event.preventDefault(); load()">
           <input class="grow" name="q" [(ngModel)]="q" placeholder="Search host, IP, service, attribute…" aria-label="Search">
@@ -198,13 +222,16 @@ function layout(g: MemGraph, linkedOnly: boolean): { nodes: GNode[]; edges: GEdg
                       <button type="button" class="mini" (click)="editFact.set(0)">Cancel</button>
                     </div></td></tr>
                   } @else {
-                    <tr [title]="f.statement">
+                    <tr [title]="f.statement" [class.wrong]="f.disputed">
                       <td class="mono">{{ f.attribute }}</td>
                       <td><span class="mono">{{ f.value }}</span>
                         @if (f.target && f.target !== f.value) { <span class="meta"> → {{ f.target }}</span> }
                         <div class="meta">{{ f.statement }}
                           @if (f.previous) { <span title="previous value"> (was {{ f.previous }})</span> }</div></td>
                       <td class="macts">
+                        @if (f.disputed) { <span class="badge err" [title]="'marked wrong' + (f.disputed_by ? ' by ' + f.disputed_by : '') + ': not given to the model'">👎 wrong</span>
+                          <button type="button" class="mini" title="The fact is right: give it to the model again" (click)="confirmRight(f.id)">↶</button> }
+                        @else if (f.stale) { <span class="badge" title="Not confirmed for a long time: possibly outdated (the model is told to verify it)">⏳ old</span> }
                         @if (f.private) { <span class="badge" title="Visible only to you">🔒</span> }
                         <span class="badge" [title]="srcTitle(f)">{{ f.source === 'extract' ? 'learned' : f.source === 'chat' ? 'chat' : 'manual' }}</span>
                         <button type="button" class="mini" title="Edit" (click)="startFact(f)">✎</button>
@@ -268,9 +295,12 @@ function layout(g: MemGraph, linkedOnly: boolean): { nodes: GNode[]; edges: GEdg
 export class MemoryPage {
   private api = inject(ApiService);
   close = output<void>();
+  /** A request to start in a new conversation (e.g. apply a recipe to servers). */
+  run = output<string>();
   protected readonly Math = Math;
 
-  mode = signal<'list' | 'graph' | 'recipes' | 'documents'>('list');
+  mode = signal<'list' | 'graph' | 'recipes' | 'documents' | 'cleanup'>('list');
+  sugg = signal<MemSuggestion[] | null>(null);
   st = signal<MemStatus | null>(null);
   entities = signal<MemEntity[]>([]);
   kinds = signal<string[]>([]);
@@ -302,6 +332,7 @@ export class MemoryPage {
   constructor() {
     this.load();
     this.status();
+    this.api.memoryCleanup().then(r => this.sugg.set(r.suggestions)).catch(() => undefined);   // count in the tab
     this.timer = setInterval(() => this.status(), 4000);
     inject(DestroyRef).onDestroy(() => { if (this.timer) clearInterval(this.timer); });
   }
@@ -431,6 +462,33 @@ export class MemoryPage {
       this.msg.set({ ok: true, text: `Imported ${r.facts} facts, ${r.entities} entities, ${r.recipes} recipes and ${r.documents} documents` +
         (r.unchanged ? ` · ${r.unchanged} already known` : '') + (r.skipped ? ` · ${r.skipped} skipped` : '') });
       if (this.mode() === 'graph') await this.showGraph();
+    });
+  }
+
+  async showCleanup() {
+    this.mode.set('cleanup');
+    try { this.sugg.set((await this.api.memoryCleanup()).suggestions); }
+    catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+  }
+
+  applyOne(x: MemSuggestion) {
+    return this.act(x.op.op === 'move' ? `Moved to ${x.op.entity}` : 'Fact deleted',
+      async () => { await this.api.applyCleanup(x.op); await this.showCleanup(); });
+  }
+
+  applyAll() {
+    const list = this.sugg() ?? [];
+    if (!confirm(`Apply all ${list.length} suggestions? Deleted facts cannot be restored.`)) return;
+    return this.act(`${list.length} suggestions applied`, async () => {
+      for (const x of list) { try { await this.api.applyCleanup(x.op); } catch { /* already gone */ } }
+      await this.showCleanup();
+    });
+  }
+
+  confirmRight(id: number) {
+    return this.act('The fact is given to the model again', async () => {
+      await this.api.disputeFact(id, false);
+      if (this.mode() === 'cleanup') await this.showCleanup();
     });
   }
 

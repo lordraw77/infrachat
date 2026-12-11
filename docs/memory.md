@@ -14,11 +14,18 @@ InfraChat remembers what it learns about your infrastructure: IP addresses, DNS 
 
 ## How it is used
 
-For each request, InfraChat adds to the system prompt the general facts (the entity `infrastructure`: DNS, proxy, domain, conventions) and the facts of every entity the request names (by name, alias, or a value such as its IP), plus their direct neighbours in the graph. At most 60 facts are added. The chat shows a line `🧠 N facts from memory` when that happens. The model is told that facts can be outdated and must be verified before changing anything.
+For each request, InfraChat adds to the system prompt, in this order:
 
-How much is given is set in *Configuration › General*: at most 60 facts and 6000 characters by default (`INFRACHAT_MEMORY_FACTS`, `INFRACHAT_MEMORY_CHARS`). When more facts are relevant, the general ones and the entities named in the request come first; raise the limits for a large infrastructure and a model with a big context, keep them low with small local models.
+1. **named**: the facts of every entity your newest message names (by name, alias, or a value such as its IP). Hosts named only earlier in the chat count when the newest message names none (a follow-up such as *"e quanta RAM ha?"*);
+2. **general**: the core facts of the entity `infrastructure`: proxy, DNS, gateway, domain, NTP, timezone (all of them while there are 12 or fewer);
+3. **topic**: the other `infrastructure` facts that share words with the request (*"installa i certificati"* brings the `ca_*` facts, *"patroni"* its conventions); the rest is left out and the model can find it with `memory_search`;
+4. **linked**: the direct neighbours of the named entities in the graph.
 
-In the chat, the line **🧠 N facts · recipes · documents from memory** under your question opens to show exactly which facts were given to the model for that request, and which recipes and documents were offered.
+Recipes and documents are offered only when they share words with the request (verbs such as *installa*, *controlla*, *verifica* do not count), belong to the host asked about or, with a similarity model, are close in meaning. Facts not confirmed for 180 days (`INFRACHAT_MEMORY_STALE_DAYS`) are marked to the model as *not confirmed since…: verify it*; facts marked 👎 wrong are not given at all. The model is always told that facts can be outdated and must be verified before changing anything.
+
+How much is given is set in *Configuration › General*: at most 60 facts and 6000 characters by default (`INFRACHAT_MEMORY_FACTS`, `INFRACHAT_MEMORY_CHARS`). Raise the limits for a large infrastructure and a model with a big context, keep them low with small local models.
+
+In the chat, the line **🧠 N facts · recipes · documents from memory** under your question opens to show exactly what was given to the model for that request and **why** (*named in the request*, *general*, *about: certificati*, *linked*; for recipes and documents the shared words, the host, or the similarity). **⏳ old** marks a fact not confirmed for a long time; **👎** marks a fact as wrong (↶ undoes it). The line says *limit reached* only when facts of the host you named were left out — that is when raising the limit helps; otherwise it says how many less relevant facts were left out.
 
 ## Entities, facts and the graph
 
@@ -51,6 +58,7 @@ Facts are **shared** by all users. Anyone can mark a fact **🔒 private**: from
 
 - Status: facts and entities, how many chats have been read, the extraction queue, the model in use and the last error. **Read new messages** queues the chats with unread messages; **Re-read all history** reads every chat again from the start (facts are kept and refreshed).
 - **Facts**: search, filter by kind and visibility, add a fact, edit or delete a fact, rename an entity, add aliases (other names the entity is known by, used to recognise it in requests), delete an entity with its facts.
+- **Cleanup**: suggested fixes, applied one at a time or all together: facts marked 👎 wrong (delete, or *It's right* to give them to the model again), near-duplicates (the same value under two attribute names of the same entity, such as `ca_trust_debian_path` and `ca_trust_store_path_debian`: the one written by hand, or seen most, is kept), and general facts that are about a known host (its name in the attribute, `docker_01_os`, or a statement starting with it: moved to that host). Facts marked wrong show **👎 wrong**, facts not confirmed for a long time **⏳ old**.
 - **Recipes** and **Documents**: search, read, write or edit, make private, delete; documents can be created from a file and downloaded.
 - **Graph**: the entities and their relations. Each group of linked entities is drawn on its own and the groups are packed side by side. Zoom with the mouse wheel or **＋/－**, drag to move, **⤢ fit** shows everything again; **find an entity** centres the view on it. **Only linked entities** (on by default) hides the entities without relations, which are most of them in a large memory. Click an entity to see its facts.
 - **⬇ Export** downloads the memory as a JSON file: every shared fact, recipe and document, your private ones, the entities with their aliases and which chats have already been read. **⬆ Import** merges such a file into the memory: entities are matched by name or alias, facts already known are left as they are, a recipe or document with the same name gets the imported version (the previous recipe steps are kept as its history), private items become private to the user who imports, secrets and private keys are refused as usual. Use it to move the memory to another installation (move the chats too, and they are not read again) or to keep a copy. To move *everything*, including the private facts of every user, copy `memory.db` from the data volume instead.
@@ -60,6 +68,8 @@ Every change is recorded in the [audit trail](audit.md) (category `memory`; the 
 ## Settings
 
 In *Configuration › General* **Long-term memory** turns it on or off (`INFRACHAT_MEMORY`, default on). In *Configuration › Models* the **Memory** card chooses the provider and model that extract facts (`INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL`; empty = the chat provider and model) from the list of models the provider offers. Reading the whole history costs one model call per chat, more for long ones: a cheaper or local model is usually good enough.
+
+The **similarity model** (optional, same card) is an embedding model on the memory provider (`INFRACHAT_MEMORY_EMBED_MODEL`, e.g. `nomic-embed-text` after `ollama pull nomic-embed-text`). With it, recipes and documents are also offered when they are close in meaning to the request (*"come compilo il progetto java"* → *Install Apache Maven*), above a similarity of `0.6` (`INFRACHAT_MEMORY_EMBED_MIN`). The vectors of recipes and documents are computed once and kept in `memory.db`; each request costs one embedding call. If the model fails, words are matched as without it.
 
 With a **local Ollama** the extraction sends smaller pieces of conversation (`INFRACHAT_MEMORY_CHUNK`, default 8000 characters, so they fit Ollama's default 4096-token context), turns the model's "thinking" off, and waits while someone is chatting so it never slows the chat down. On a CPU-only machine a small model reads a chat in a few minutes: the first pass over a long history can take hours, in the background.
 

@@ -54,7 +54,7 @@ export class ConfigPage {
   authForm = { enabled: true, url: '', base_dn: '', users_dn: '', bind_dn: '', bind_password: '', flavor: 'lldap', lldap_url: '',
     registration: true, session_minutes: '720' };
   settings = { max_tool_rounds: '', llm_timeout: '', allowed_origins: '', streaming: true, router_heuristic: true,
-    cache_enabled: true, cache_ttl: '', redis_url: '', memory_enabled: true, memory_provider: '', memory_model: '', memory_facts: '', memory_chars: '', memory_chunk: '', attach_chars: '', vision_provider: '', vision_model: '' };
+    cache_enabled: true, cache_ttl: '', redis_url: '', memory_enabled: true, memory_provider: '', memory_model: '', memory_embed_model: '', memory_facts: '', memory_chars: '', memory_chunk: '', attach_chars: '', history_chars: '', vision_provider: '', vision_model: '' };
 
   chat = { provider: '', model: '' };
   private models = signal<Record<string, string[]>>({});
@@ -128,7 +128,8 @@ export class ConfigPage {
 
   saveMemoryModel() {
     this.run('Memory model saved', () => this.api.cfg('PUT', '/settings',
-      { memory_provider: this.settings.memory_provider, memory_model: this.settings.memory_model }));
+      { memory_provider: this.settings.memory_provider, memory_model: this.settings.memory_model,
+        memory_embed_model: this.settings.memory_embed_model }));
   }
 
   /** Tags in .env are separated by a comma or a semicolon. */
@@ -154,9 +155,9 @@ export class ConfigPage {
     this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), llm_timeout: String(c.settings.llm_timeout), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming,
       router_heuristic: c.settings.router_heuristic, cache_enabled: c.settings.cache.enabled,
       cache_ttl: String(c.settings.cache.ttl), redis_url: c.settings.cache.redis_url,
-      memory_enabled: c.settings.memory.enabled, memory_provider: c.settings.memory.provider, memory_model: c.settings.memory.model,
+      memory_enabled: c.settings.memory.enabled, memory_provider: c.settings.memory.provider, memory_model: c.settings.memory.model, memory_embed_model: c.settings.memory.embed_model,
       memory_facts: String(c.settings.memory.facts), memory_chars: String(c.settings.memory.chars),
-      memory_chunk: c.settings.memory.chunk, attach_chars: c.settings.attach.chars,
+      memory_chunk: c.settings.memory.chunk, attach_chars: c.settings.attach.chars, history_chars: c.settings.history.chars,
       vision_provider: c.settings.vision.provider, vision_model: c.settings.vision.model };
     if (this.chat.provider) {
       this.loadModels(c.settings.memory.provider || this.chat.provider);

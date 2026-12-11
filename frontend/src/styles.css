@@ -217,9 +217,21 @@ form.drop{outline:2px dashed var(--acc);outline-offset:2px}
 .memused summary::before{content:"▸ "}.memused[open] summary::before{content:"▾ "}
 .memused table{margin:6px 0;font-size:12px;width:auto;max-width:100%}.memused td{padding:2px 10px 2px 0;vertical-align:top;word-break:break-word}
 .memused td:first-child{color:var(--acc);white-space:nowrap}
+.memused td.why{font-size:11px;white-space:normal}.memused tr.wrong td{text-decoration:line-through;opacity:.55}.memused tr.wrong td:last-child{text-decoration:none;opacity:1}
+.memused .mini{padding:0 5px;font-size:11px}.mfacts tr.wrong td.mono,.mfacts tr.wrong .mono{text-decoration:line-through;opacity:.6}
+.sugg{display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap}.sugg .grow{flex:1;min-width:220px}
 .memlist{margin:2px 0 6px;padding-left:18px;font-size:12px}
 .recipe-body{border-left:2px solid var(--bd);padding:4px 10px;margin:6px 0;overflow-x:auto}
 .recipe-body pre{white-space:pre-wrap}
 .doc-body{max-height:420px;overflow:auto;white-space:pre;margin-top:6px}
 .card textarea{width:100%;font:inherit;font-size:13px;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:2px;padding:6px 8px;margin:4px 0 8px;box-sizing:border-box}
 a.btn.mini{padding:2px 8px;font-size:12px}
+.hostgrid{display:grid;grid-template-columns:minmax(200px,260px) 1fr;gap:14px;align-items:start}
+.hostlist{display:flex;flex-direction:column;gap:4px;max-height:75vh;overflow:auto}
+.hostbtn{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:2px}
+.hostbtn.active{border-color:var(--acc);color:var(--acc)}.hostmain{min-width:0}
+.badge.chg{border-color:var(--warn,#d29922);color:var(--warn,#d29922)}
+@media (max-width:760px){.hostgrid{grid-template-columns:1fr}.hostlist{max-height:none}}
+.runform{margin:8px 0;display:flex;flex-direction:column;gap:6px}.runform label.meta{display:flex;flex-direction:column;gap:2px}.hostpick{flex-wrap:wrap;gap:4px 14px}
+.reportbox{margin:10px auto;max-width:980px;width:calc(100% - 32px);max-height:60vh;overflow:auto}
+.reportbody{font-size:13px;line-height:1.5}

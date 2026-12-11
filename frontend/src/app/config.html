@@ -109,8 +109,15 @@
           } @else {
             <input [(ngModel)]="settings.memory_model" placeholder="model name (the list could not be loaded)">
           }</label>
+        <label>Similarity model (optional)
+          <input [(ngModel)]="settings.memory_embed_model" placeholder="e.g. nomic-embed-text — empty: match words only"
+            [attr.list]="'embedmodels'"></label>
+        <datalist id="embedmodels">@for (m of modelsOf(settings.memory_provider || chat.provider); track m) {
+          @if (m.includes('embed')) { <option [value]="m"></option> } }</datalist>
         <button type="button" class="primary" [disabled]="busy()" (click)="saveMemoryModel()">Save</button>
       </div>
+      <p class="meta">The similarity model (an embedding model, on the same provider) also offers recipes and documents
+        that match a request by meaning, not only by shared words (<span class="mono">ollama pull nomic-embed-text</span>).</p>
       <p class="meta">Reading the whole history the first time costs one call per chat (more for long ones). A local
         model keeps the conversations on your network but is slow on CPU; a cloud model is faster and more precise
         but receives the conversation text (secrets are masked). Turn the memory on or off in General.</p>
@@ -307,8 +314,9 @@
           <input type="number" min="1" max="1000" [(ngModel)]="settings.memory_facts" aria-label="Facts per request" style="width:110px"> <span class="meta">facts ·</span>
           <input type="number" min="500" max="200000" step="500" [(ngModel)]="settings.memory_chars" aria-label="Characters per request" style="width:130px"> <span class="meta">characters</span>
         </div>
-        <p class="meta">Which facts: the general ones, those of the hosts, VMs and services named in the request and of
-          their neighbours in the graph; when there are more than fit, the general ones and the named entities come first.
+        <p class="meta">Which facts, in this order: those of the hosts, VMs and services named in the request, the core
+          general ones (proxy, DNS, gateway, domain, NTP), the other general ones that share words with the request, and the
+          neighbours in the graph.
           Raise the limits for large infrastructures and models with a big context; keep them low with small local models
           (Ollama's default context is 4096 tokens, about 12 000 characters for everything). Default
           {{ c.settings.memory.default_facts }} facts / {{ c.settings.memory.default_chars }} characters. In the chat, the
@@ -325,6 +333,16 @@
           <a href="#" (click)="$event.preventDefault(); tab.set('models')">Models</a>.</p>
       </div>
       }
+      <div class="field">
+        <label>Conversation sent to the model per call</label>
+        <div class="row"><input type="number" min="4000" max="2000000" step="1000" [(ngModel)]="settings.history_chars"
+          [placeholder]="'automatic (' + c.settings.history.chars_now + ')'" aria-label="Characters of conversation per call" style="width:170px">
+          <span class="meta">characters</span></div>
+        <p class="meta">Every step of a request sends the conversation again. Above this size the output of tools run for
+          earlier requests is cut to its beginning and end, then the oldest requests are left out (the model is told what
+          they asked); the saved chat is not changed. Empty = automatic: 40 000 with Ollama, 300 000 with cloud models.
+          Match it to the context of the model (about 3–4 characters per token).</p>
+      </div>
       <div class="field">
         <label>Attached files: text given to the model per message</label>
         <div class="row"><input type="number" min="1000" max="1000000" step="1000" [(ngModel)]="settings.attach_chars"

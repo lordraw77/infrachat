@@ -63,6 +63,11 @@ EXPORT_FORMAT = "infrachat-memory"
 EXTRACTOR_VERSION = 2
 MAX_INJECT_FACTS = 60
 MAX_INJECT_CHARS = 6000
+# General facts given with every request; the others only when the request is about their topic.
+CORE_GLOBAL = re.compile(r"proxy|dns|nameserver|gateway|domain|ntp|timezone")
+ALL_GLOBAL_UNDER = 12        # with this few general facts, all of them are given
+STALE_DAYS = 180             # a fact not confirmed for this long is shown as possibly outdated
+EMBED_MIN = 0.6              # similarity above which a recipe or document matches a request (embeddings)
 MAX_INJECT_RECIPES = 8
 MAX_INJECT_DOCUMENTS = 8
 DOC_KINDS = ("certificate", "config", "script", "note", "other")
@@ -101,6 +106,9 @@ CREATE TABLE IF NOT EXISTS documents (
     source TEXT NOT NULL DEFAULT 'chat', chat TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '',
     created REAL NOT NULL, updated REAL NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS documents_key ON documents(key, scope, owner);
+CREATE TABLE IF NOT EXISTS embeddings (
+    kind TEXT NOT NULL, item INTEGER NOT NULL, model TEXT NOT NULL, hash TEXT NOT NULL, vec TEXT NOT NULL,
+    PRIMARY KEY (kind, item, model));
 CREATE TABLE IF NOT EXISTS scans (
     chat TEXT PRIMARY KEY, msgs INTEGER NOT NULL DEFAULT 0, at REAL NOT NULL, facts INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT '');
@@ -137,6 +145,43 @@ def stems(text: str) -> set[str]:
     """Rough word stems for matching a request with recipes and documents, across Italian and English
     (\"configura\" ~ \"configure\", \"proxy\" = \"proxy\")."""
     return {w[:6] for w in re.findall(r"[a-z0-9][a-z0-9._-]+", str(text or "").lower()) if len(w) >= 3 and w not in _STOP}
+
+
+_GENERIC = {"path", "name", "value", "values", "enable", "enabled", "default", "config", "convention", "type", "list",
+            "version", "file", "files", "dir", "directory", "store", "local", "status", "availab", "support", "use",
+            "used", "uses", "true", "false", "yes", "not", "none", "all", "una", "sono", "has", "have", "are", "via",
+            "only", "must", "should"}
+
+
+def topic_words(text: str) -> dict[str, str]:
+    """Topic stems of `text` with the word each comes from: words split at `_ - . / :` (`ca_trust_rhel_path` ->
+    trust...), with a letter, without stop or generic words and numbers (an IP must not match every request)."""
+    out: dict[str, str] = {}
+    for w in re.findall(r"[a-z0-9]+", str(text or "").lower()):
+        if len(w) >= 3 and re.search(r"[a-z]", w) and w not in _STOP and w[:6] not in _GENERIC and w[:6] not in _STOP:
+            out.setdefault(w[:6], w)
+    return out
+
+
+Embedder = tuple[str, Callable[[list[str]], list[list[float]]]]   # (model, texts -> vectors)
+
+
+def embed_min() -> float:
+    try:
+        v = float(os.getenv("INFRACHAT_MEMORY_EMBED_MIN", "").strip() or EMBED_MIN)
+    except ValueError:
+        v = EMBED_MIN
+    return min(max(v, 0.0), 1.0)
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    na, nb = sum(x * x for x in a) ** 0.5, sum(x * x for x in b) ** 0.5
+    return sum(x * y for x, y in zip(a, b)) / (na * nb) if na and nb and len(a) == len(b) else 0.0
+
+
+def stale_days() -> int:
+    raw = os.getenv("INFRACHAT_MEMORY_STALE_DAYS", "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else STALE_DAYS
 
 
 def document_problem(content: str) -> str:
@@ -186,6 +231,10 @@ class Memory:
             if "version" not in {r[1] for r in c.execute("PRAGMA table_info(scans)")}:   # memory.db of 1.9/1.10
                 c.execute("ALTER TABLE scans ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
                 c.commit()
+            if "disputed" not in {r[1] for r in c.execute("PRAGMA table_info(facts)")}:   # memory.db before 1.12
+                c.execute("ALTER TABLE facts ADD COLUMN disputed REAL NOT NULL DEFAULT 0")
+                c.execute("ALTER TABLE facts ADD COLUMN disputed_by TEXT NOT NULL DEFAULT ''")
+                c.commit()
             self._local.c, self._local.path = c, self.path
         return c
 
@@ -202,7 +251,7 @@ class Memory:
 
     def reset(self) -> None:
         """Remove everything (tests)."""
-        self._write(lambda c: c.executescript("DELETE FROM documents; DELETE FROM recipes; DELETE FROM facts; "
+        self._write(lambda c: c.executescript("DELETE FROM embeddings; DELETE FROM documents; DELETE FROM recipes; DELETE FROM facts; "
                                               "DELETE FROM entities; DELETE FROM scans;"))
 
     # ── entities ───────────────────────────────────────────────────────────
@@ -292,6 +341,8 @@ class Memory:
                 r = mine[0]
                 c.execute("UPDATE facts SET seen=seen+1, updated=?, confidence=max(confidence, ?), "
                           "target_id=coalesce(target_id, ?) WHERE id=?", (now, confidence, tid, r["id"]))
+                if source != "extract":   # checked again in a chat or by hand: no longer disputed
+                    c.execute("UPDATE facts SET disputed=0, disputed_by='' WHERE id=?", (r["id"],))
                 return {"id": r["id"], "action": "unchanged"}
             if same and scope == "shared":   # a user made this fact private: do not publish it again
                 return {"id": same[0]["id"], "action": "skipped", "reason": "already known as a private fact"}
@@ -340,7 +391,7 @@ class Memory:
 
         def fn(c: sqlite3.Connection) -> None:
             sets: dict[str, Any] = {"value": new_value, "statement": new_stmt, "source": "user",
-                                    "author": user, "updated": time.time()}
+                                    "author": user, "updated": time.time(), "disputed": 0, "disputed_by": ""}
             if new_value != cur["value"]:
                 sets["previous"] = cur["value"]
             if attribute is not None:
@@ -355,6 +406,108 @@ class Memory:
             c.execute(f"UPDATE facts SET {', '.join(k + '=?' for k in sets)} WHERE id=?", [*sets.values(), fid])
         self._write(fn)
         return self.fact(fid, user) or {}
+
+    def dispute_fact(self, fid: int, user: str, wrong: bool = True) -> dict:
+        """Mark a fact as wrong (it is no longer given to the model and is listed in the cleanup) or clear the mark."""
+        if self.fact(fid, user) is None:
+            raise KeyError("fact not found")
+        self._write(lambda c: c.execute("UPDATE facts SET disputed=?, disputed_by=? WHERE id=?",
+                                        (time.time() if wrong else 0, user if wrong else "", fid)))
+        return self.fact(fid, user) or {}
+
+    def move_fact(self, fid: int, user: str, entity: str, attribute: str = "") -> dict:
+        """Move a fact to another entity (created if needed), optionally renaming its attribute. When the target
+        already has the same attribute and value the moved copy is dropped."""
+        cur = self.fact(fid, user)
+        if cur is None:
+            raise KeyError("fact not found")
+        if not _clean(entity, 120) or norm(entity) in GENERIC_SUBJECTS:
+            raise ValueError("a named entity is needed")
+        attr = re.sub(r"[^a-z0-9_.-]+", "_", _clean(attribute or cur["attribute"], 60).lower()).strip("_")
+        if not attr:
+            raise ValueError("the attribute cannot be empty")
+
+        def fn(c: sqlite3.Connection) -> dict:
+            eid = self._entity(c, entity)
+            row = c.execute("SELECT scope, owner FROM facts WHERE id=?", (fid,)).fetchone()
+            dup = c.execute("SELECT id FROM facts WHERE entity_id=? AND attribute=? AND lower(value)=lower(?) AND scope=? "
+                            "AND owner=? AND id<>?", (eid, attr, cur["value"], row["scope"], row["owner"], fid)).fetchone()
+            if dup:
+                c.execute("DELETE FROM facts WHERE id=?", (fid,))
+                return {"id": dup["id"], "action": "merged"}
+            c.execute("UPDATE facts SET entity_id=?, attribute=?, target_id=CASE WHEN target_id=? THEN NULL ELSE target_id END, "
+                      "source='user', author=?, updated=? WHERE id=?", (eid, attr, eid, user, time.time(), fid))
+            c.execute("DELETE FROM entities WHERE id=? AND key<>? AND NOT EXISTS (SELECT 1 FROM facts WHERE entity_id=?) "
+                      "AND NOT EXISTS (SELECT 1 FROM facts WHERE target_id=?)",
+                      (cur["entity_id"], GLOBAL, cur["entity_id"], cur["entity_id"]))
+            return {"id": fid, "action": "moved"}
+        return self._write(fn)
+
+    def cleanup(self, user: str) -> list[dict]:
+        """Suggested fixes, each applied by the user one at a time ({"op": "delete"|"move", ...}):
+        facts marked wrong; near-duplicates (same entity and value, one attribute's words contained in the other's);
+        `infrastructure` facts that belong to a known entity (its name in the attribute, or the statement starting with it)."""
+        where, args = self._visible(user)
+        rows = self.q(f"SELECT f.*, e.name AS entity, e.key AS ekey FROM facts f JOIN entities e ON e.id=f.entity_id "
+                      f"WHERE {where} ORDER BY f.id", args)
+        out: list[dict] = []
+        done: set[int] = set()
+
+        def fact(r: sqlite3.Row) -> dict:
+            return {"id": r["id"], "entity": r["entity"], "attribute": r["attribute"], "value": r["value"]}
+
+        for r in rows:
+            if r["disputed"]:
+                done.add(r["id"])
+                out.append({"type": "wrong", "facts": [fact(r)], "op": {"op": "delete", "fact": r["id"]},
+                            "text": f"marked wrong{' by ' + r['disputed_by'] if r['disputed_by'] else ''}: delete it"})
+        rank = {"user": 0, "chat": 1}
+        groups: dict[tuple, list[sqlite3.Row]] = {}
+        for r in rows:
+            if r["id"] not in done and len(r["value"]) >= 3:
+                groups.setdefault((r["entity_id"], r["scope"], r["owner"], r["value"].strip().lower()), []).append(r)
+        for same in groups.values():
+            for i, a in enumerate(same):
+                for b in same[i + 1:]:
+                    if a["id"] in done or b["id"] in done or a["attribute"] == b["attribute"]:
+                        continue
+                    wa, wb = set(a["attribute"].split("_")), set(b["attribute"].split("_"))
+                    if not (wa <= wb or wb <= wa):
+                        continue
+                    keep, drop = sorted((a, b), key=lambda r: (rank.get(r["source"], 2), -r["seen"], -r["updated"]))
+                    done.add(drop["id"])
+                    out.append({"type": "duplicate", "facts": [fact(keep), fact(drop)],
+                                "op": {"op": "delete", "fact": drop["id"]},
+                                "text": f"{drop['attribute']} repeats {keep['attribute']} (same value): delete it"})
+        names = [(eid, key) for eid, key, _ in self._all_names() if key != GLOBAL and len(key) >= 3]
+        for r in rows:
+            if r["id"] in done or r["ekey"] != GLOBAL:
+                continue
+            attr = r["attribute"]
+            for eid, key in sorted(names, key=lambda x: -len(x[1])):
+                k = re.sub(r"[^a-z0-9]+", "_", key).strip("_")
+                m = re.search(rf"(?:^|_){re.escape(k)}(?:_|$)", attr)
+                if m:
+                    rest = (attr[:m.start()] + "_" + attr[m.end():]).strip("_").replace("__", "_") or attr
+                elif r["statement"].lower().startswith(key + " "):
+                    rest = attr
+                else:
+                    continue
+                ent = next(x["name"] for x in self.q("SELECT name FROM entities WHERE id=?", [eid]))
+                done.add(r["id"])
+                out.append({"type": "move", "facts": [fact(r)],
+                            "op": {"op": "move", "fact": r["id"], "entity": ent, "attribute": rest},
+                            "text": f"about {ent}, not the whole infrastructure: move it to {ent} as {rest}"})
+                break
+        return out
+
+    def apply_cleanup(self, op: dict, user: str) -> dict:
+        if not isinstance(op, dict) or op.get("op") not in ("delete", "move"):
+            raise ValueError("unknown cleanup operation")
+        fid = int(op.get("fact") or 0)
+        if op["op"] == "delete":
+            return {"action": "deleted", "fact": self.delete_fact(fid, user)}
+        return self.move_fact(fid, user, str(op.get("entity", "")), str(op.get("attribute", "")))
 
     def delete_fact(self, fid: int, user: str) -> dict:
         cur = self.fact(fid, user)
@@ -459,36 +612,57 @@ class Memory:
 
     def relevant(self, user: str, text: str, max_facts: int = MAX_INJECT_FACTS, max_chars: int = MAX_INJECT_CHARS,
                  info: Optional[dict] = None, latest: str = "") -> list[dict]:
-        """Facts to put in the prompt for a request: the `infrastructure` facts, the facts of every entity
-        named in `text` (by name, alias, or a value such as its IP) and the facts of their direct neighbours.
+        """Facts to put in the prompt for a request, each with `why` it was chosen, in this order:
+        * named: the entities named in the request (by name, alias, or a value such as their IP);
+        * general: the core `infrastructure` facts (proxy, DNS, gateway, domain, NTP; all of them when they are few);
+        * topic: the other `infrastructure` facts that share words with the request (`match`: those words);
+        * linked: the direct neighbours of the named entities.
         When `latest` (the newest message) names an entity, only the entities it names count: hosts discussed
-        earlier in the chat would otherwise keep crowding the prompt after the user moved on to another one."""
+        earlier in the chat would otherwise keep crowding the prompt after the user moved on to another one.
+        Facts marked wrong by a user are left out."""
         where, args = self._visible(user)
         rows = self.q(f"SELECT f.*, e.name AS entity, e.key AS ekey, t.name AS target FROM facts f "
-                      f"JOIN entities e ON e.id=f.entity_id LEFT JOIN entities t ON t.id=f.target_id WHERE {where}", args)
+                      f"JOIN entities e ON e.id=f.entity_id LEFT JOIN entities t ON t.id=f.target_id "
+                      f"WHERE {where} AND f.disputed=0", args)
         hit = self._named_in(latest, rows) if latest.strip() else set()
         if not hit:
             hit = self._named_in(text, rows)
-        near = set(hit)
+        near = set()
         for r in rows:
             if r["entity_id"] in hit and r["target_id"]:
                 near.add(r["target_id"])
             if r["target_id"] in hit:
                 near.add(r["entity_id"])
-        # the hosts the request names come first: the general `infrastructure` facts can be many, and placed
-        # first they used up the whole budget before the facts of the host being asked about
-        rank = {**{e: 2 for e in near}, **{e: 0 for e in hit}}
-        picked = [r for r in rows if r["ekey"] == GLOBAL or r["entity_id"] in rank]
-        picked.sort(key=lambda r: (1 if r["ekey"] == GLOBAL else rank[r["entity_id"]], r["entity"], r["attribute"]))
+        near -= hit
+        topics = (topic_words(latest) if latest.strip() else {}) or topic_words(text)
+        general = [r for r in rows if r["ekey"] == GLOBAL]
+        every = len(general) <= ALL_GLOBAL_UNDER
+        picked: list[tuple[int, dict, sqlite3.Row]] = []
+        for r in rows:
+            if r["ekey"] == GLOBAL:
+                if every or CORE_GLOBAL.search(r["attribute"]):
+                    picked.append((1, {"why": "general"}, r))
+                    continue
+                found = topic_words(f"{r['attribute']} {r['value']} {r['statement']}")
+                match = sorted({topics[k] for k in found if k in topics})
+                if match:
+                    picked.append((2, {"why": "topic", "match": match}, r))
+            elif r["entity_id"] in hit:
+                picked.append((0, {"why": "named"}, r))
+            elif r["entity_id"] in near:
+                picked.append((3, {"why": "linked"}, r))
+        picked.sort(key=lambda x: (x[0], x[2]["entity"], x[2]["attribute"]))
         out, size = [], 0
-        for r in picked:
+        for _, why, r in picked:
             line = len(r["statement"]) + len(r["value"]) + 30
             if len(out) >= max_facts or size + line > max_chars:
                 break
-            out.append({"entity": r["entity"], **_public_fact(r)})
+            out.append({"entity": r["entity"], **_public_fact(r), **why})
             size += line
         if info is not None:
             info["available"] = len(picked)   # relevant facts, also those left out by the limits
+            info["named_available"] = sum(1 for p in picked if p[0] == 0)
+            info["named_given"] = sum(1 for f in out if f["why"] == "named")
         return out
 
     def known_names(self, limit: int = 300) -> list[str]:
@@ -597,20 +771,66 @@ class Memory:
                     or words & stems(f"{r['name']} {r['goal']} {r['tags']} {r['applies_to']}")]
         return [_public_recipe(r, full) for r in rows]
 
-    def relevant_recipes(self, user: str, text: str, limit: int = MAX_INJECT_RECIPES, latest: str = "") -> list[dict]:
-        """Recipes to list in the prompt: the ones whose name, goal, tags or targets share words with the newest
-        message (`latest`), or else with the recent conversation (`text`). An unrelated recipe is never listed,
-        even when there are few: the model tends to follow whatever procedure it is shown."""
+    def relevant_recipes(self, user: str, text: str, limit: int = MAX_INJECT_RECIPES, latest: str = "",
+                         embedder: Optional[Embedder] = None) -> list[dict]:
+        """Recipes to list in the prompt, each with `why`: the ones whose name, goal, tags or targets share words
+        with the newest message (`latest`), or else with the recent conversation (`text`), and, when an embedding
+        model is configured, the ones similar enough in meaning. An unrelated recipe is never listed, even when
+        there are few: the model tends to follow whatever procedure it is shown."""
         rows = self.recipes(user, full=False)
-        hay = {r["id"]: stems(f"{r['name']} {r['goal']} {r['tags']} {r['applies_to']}") for r in rows}
-        scored: list = []
-        for want in (stems(latest), stems(text)):
-            scored = [(len(want & hay[r["id"]]), r) for r in rows]
-            scored = [x for x in scored if x[0]]
-            if scored:
+        hay = {r["id"]: f"{r['name']} {r['goal']} {r['tags']} {r['applies_to']}" for r in rows}
+        sim = self._similar("recipe", hay, latest or text, embedder)
+        return [r for _, r in self._match(rows, hay, text, latest, sim, {}, limit, lambda r: r["uses"])]
+
+    def _match(self, rows: list[dict], hay: dict[int, str], text: str, latest: str, sim: dict[int, float],
+               bonus: dict[int, str], limit: int, extra: Callable[[dict], Any]) -> list[tuple[float, dict]]:
+        """Rows sharing words with `latest` (else with `text`), similar in meaning (`sim`) or tied to the request
+        (`bonus`: id -> reason), best first, each with its `why`."""
+        stems_of = {i: stems(h) for i, h in hay.items()}
+        found: list[tuple[float, dict]] = []
+        for said in [x for x in (latest, text) if str(x or "").strip()] or [""]:
+            words = {w[:6]: w for w in re.findall(r"[a-z0-9][a-z0-9._-]+", str(said or "").lower())}
+            want = stems(said)
+            found = []
+            for r in rows:
+                match = sorted({words.get(k, k) for k in want & stems_of[r["id"]]})
+                s, why = sim.get(r["id"], 0.0), {}
+                if match:
+                    why["match"] = match
+                if s >= embed_min():
+                    why["similar"] = round(s, 2)
+                if r["id"] in bonus:
+                    why["of"] = bonus[r["id"]]
+                if why:
+                    found.append((len(match) + 3 * max(s, 0) + (3 if "of" in why else 0), {**r, "why": why}))
+            if found:
                 break
-        scored.sort(key=lambda x: (-x[0], -x[1]["uses"], x[1]["name"]))
-        return [r for _, r in scored[:limit]]
+        found.sort(key=lambda x: (-x[0], -(extra(x[1]) or 0), x[1]["name"]))
+        return found[:limit]
+
+    def _similar(self, kind: str, hay: dict[int, str], query: str, embedder: Optional[Embedder]) -> dict[int, float]:
+        """Cosine similarity of `query` with each text of `hay`, through the embedding model (vectors of the items
+        cached in the database, refreshed when their text changes). {} without a model or when it fails."""
+        if embedder is None or not hay or not str(query or "").strip():
+            return {}
+        model, embed = embedder
+        try:
+            digest = {i: hashlib.sha1(t.encode()).hexdigest() for i, t in hay.items()}
+            have = {r["item"]: r for r in self.q("SELECT item, hash, vec FROM embeddings WHERE kind=? AND model=?",
+                                                 [kind, model])}
+            vecs = {i: json.loads(have[i]["vec"]) for i in hay if i in have and have[i]["hash"] == digest[i]}
+            todo = [i for i in hay if i not in vecs]
+            got = embed([str(query)[:4000]] + [hay[i][:4000] for i in todo])
+            q, new = got[0], dict(zip(todo, got[1:]))
+            if new:
+                self._write(lambda c: c.executemany(
+                    "INSERT OR REPLACE INTO embeddings(kind, item, model, hash, vec) VALUES (?,?,?,?,?)",
+                    [(kind, i, model, digest[i], json.dumps(v)) for i, v in new.items()]))
+            vecs.update(new)
+            return {i: _cosine(q, v) for i, v in vecs.items()}
+        except Exception as exc:  # noqa: BLE001 - similarity is a bonus: words still match
+            print(f"memory: embeddings with {model} failed: {type(exc).__name__}: {exc}", flush=True)
+            return {}
 
     def delete_recipe(self, rid: int, user: str) -> dict:
         r = self.recipe(rid, user)
@@ -703,20 +923,17 @@ class Memory:
         return [_public_document(r) for r in rows]
 
     def relevant_documents(self, user: str, text: str, entity_ids: Iterable[int] = (),
-                           limit: int = MAX_INJECT_DOCUMENTS, latest: str = "") -> list[dict]:
-        """Documents to list in the prompt: those of the entities the request is about, and those whose name or
-        description shares words with the newest message (`latest`), or else with the recent conversation."""
+                           limit: int = MAX_INJECT_DOCUMENTS, latest: str = "",
+                           embedder: Optional[Embedder] = None) -> list[dict]:
+        """Documents to list in the prompt, each with `why`: those of the entities the request is about, those whose
+        name or description shares words with the newest message (`latest`, else the recent conversation) and,
+        with an embedding model, those similar in meaning."""
         docs = self.documents(user)
         ids = set(entity_ids)
-        hay = {d["id"]: stems(f"{d['name']} {d['description']} {d['entity'] or ''}") for d in docs}
-        scored: list = []
-        for want in (stems(latest), stems(text)):
-            scored = [((3 if d["entity_id"] in ids else 0) + len(want & hay[d["id"]]), d) for d in docs]
-            scored = [x for x in scored if x[0]]
-            if scored:
-                break
-        scored.sort(key=lambda x: (-x[0], x[1]["name"]))
-        return [d for _, d in scored[:limit]]
+        hay = {d["id"]: f"{d['name']} {d['description']} {d['entity'] or ''}" for d in docs}
+        sim = self._similar("document", hay, latest or text, embedder)
+        bonus = {d["id"]: d["entity"] for d in docs if d["entity_id"] in ids}
+        return [d for _, d in self._match(docs, hay, text, latest, sim, bonus, limit, lambda d: 0)]
 
     def delete_document(self, did: int, user: str) -> dict:
         d = self.document(did, user)
@@ -863,7 +1080,9 @@ def _public_fact(r: sqlite3.Row) -> dict:
             "target": r["target"] if "target" in keys else None, "target_id": r["target_id"], "statement": r["statement"],
             "private": r["scope"] == "private", "confidence": r["confidence"], "source": r["source"],
             "chat": r["chat"], "author": r["author"], "previous": r["previous"], "updated": r["updated"],
-            "seen": r["seen"]}
+            "seen": r["seen"], "disputed": bool(r["disputed"]) if "disputed" in keys else False,
+            "disputed_by": r["disputed_by"] if "disputed_by" in keys else "",
+            "stale": time.time() - r["updated"] > stale_days() * 86400}
 
 
 def _params(params: Any) -> list[dict]:
@@ -912,7 +1131,8 @@ def prompt_section(facts: list[dict], recipes: Optional[list[dict]] = None, docu
              "know where to look and what to expect, but verify before changing anything. Use memory_search for "
              "facts not listed here. When you learn a durable fact (IPs, DNS, proxy, gateways, OS and versions, "
              "roles, service locations, config paths, conventions) or the user corrects one, record it with "
-             "memory_save; never store secrets (passwords, tokens, keys), only where they are kept."]
+             "memory_save; never store secrets (passwords, tokens, keys), only where they are kept. General facts "
+             "unrelated to this request are left out: memory_search finds them."]
     if not facts:
         lines.append("(nothing relevant to this request yet)")
     cur = None
@@ -922,7 +1142,9 @@ def prompt_section(facts: list[dict], recipes: Optional[list[dict]] = None, docu
             lines.append(f"- {cur}:")
         lines.append(f"  - [#{f['id']}] {f['attribute']} = {f['value']}"
                      + (f" — {f['statement']}" if f["statement"] and f["value"] not in f["statement"] else "")
-                     + (" (private)" if f["private"] else ""))
+                     + (" (private)" if f["private"] else "")
+                     + (f" (not confirmed since {time.strftime('%Y-%m', time.localtime(f['updated']))}: verify it)"
+                        if f.get("stale") else ""))
     lines += ["", "## Recipes",
               "Reusable procedures the team built before. If the request matches one, get it with recipe_find (by id) "
               "and follow it on the new target: fill its {{parameters}} from the request and the memory (ask the user "

@@ -47,6 +47,8 @@ When you configure something with InfraChat (a proxy, the trust of a CA, a repos
 - *Save what we just did as a recipe.*
 - *Configure the proxy on docker3 like on docker2.*: it finds the recipe, fills the parameters (asks you for the missing ones) and follows it, adapting it to the new server; if it has to change something, it saves the improved version.
 
+To apply a recipe to **several servers at once**, open it on the **🧠 Memory › Recipes** page and click **▶ run on hosts**: tick the servers, fill the parameters (or leave them to the memory) and start. A new conversation applies the recipe to each server in turn (checking first what is already in place, verifying at the end, going on if one fails) and ends with a table *server | ✓ done / ✓ already in place / ✗ failed | notes*. Many servers in one request can hit the tool-round limit (*Configuration › General*): raise it or use smaller groups.
+
 Recipes, and **documents** such as the CA certificate of the proxy, are on the **🧠 Memory** page, where you can read, correct and write them. Under your question the line **🧠 … from memory** says which facts, recipes and documents were offered to the model. See [Memory](memory.md#recipes).
 
 ## Watching it work
@@ -94,3 +96,15 @@ Each person signs in with their own account and has their own chats; several peo
 ## Copy a conversation as markdown
 
 Every answer has two buttons: **copy answer** puts that answer on the clipboard as markdown, **copy chat** puts the whole conversation (questions, tool calls and answers) there, ready to paste into a ticket or a document.
+
+## Incident and change reports
+
+Under the last answer, **📝 report** asks the chat model to write a report of the conversation, in its language: summary, impact, timeline (with the times of the commands, from the audit trail), root cause, actions taken per host (the commands that changed something), resolution and current state, follow-ups. Copy it or download it as `.md`; **save the fix as a recipe** asks the model, in the same chat, to save what was done as a reusable recipe. The report is written only from what the conversation shows: read it before sharing it.
+
+## What was done on a server
+
+The **🖥 Hosts** page lists the servers (the configured SSH servers and every host, Proxmox node or VM a tool acted on) and, for each one, every command and tool call run on it through InfraChat: when, by whom, why, with the result and a link to the chat. **Only changes** keeps the calls that modified something (installs, edits, restarts, deletions…, recognised from the command). You can also ask in the chat: *"cosa è stato cambiato su vmpyprod01 la settimana scorsa?"* — the model looks it up with `host_history`.
+
+## Long conversations
+
+Every step of a request sends the conversation to the model again. When it grows beyond *Conversation sent to the model per call* (*Configuration › General*; 40 000 characters with Ollama, 300 000 with cloud models), the output of tools run for earlier requests is cut to its beginning and end, then the oldest requests are left out (the model is told what they asked). The saved chat is not changed. For a new topic, a **new conversation** is still the best choice.
