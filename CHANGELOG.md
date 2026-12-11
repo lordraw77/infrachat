@@ -4,6 +4,14 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-11
+
+### Fixed
+- **The memory follows the host you are asking about.** The facts given to the model were chosen from the last seven messages of the chat, so a server discussed earlier (*the production VM to extend*) kept filling the prompt after the conversation moved to another one. When the newest message names a host, only that host and its neighbours are used; a follow-up that names none (*"e quanta RAM ha?"*) still uses the earlier ones.
+- **The facts of the host asked about come first.** The general `infrastructure` facts were placed first and, when numerous, used up the whole budget (*36 of 179 facts*) before the facts of the named host; now the named host comes first, then the general facts, then the neighbours.
+- **Only matching recipes and documents are offered.** With eight or fewer, all of them were listed on every request, and the model tended to follow an unrelated procedure. Now a recipe or document is listed only when it shares words with the newest message (or else with the recent conversation), or belongs to the host asked about; verbs common to every request (*installa*, *controlla*, *verifica*, *check*…) do not count as a match.
+- Memory export/import: recipes and documents are covered by the tests and counted in the audit trail; the documentation describes them.
+
 ## [1.11.0] - 2026-12-11
 
 ### Added

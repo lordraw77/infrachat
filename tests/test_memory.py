@@ -97,6 +97,22 @@ def test_relevant_facts_by_name_alias_ip_and_neighbours(mem):
     assert section.startswith("## Memory") and "dns_servers = 10.0.0.53, 10.0.0.54" in section
 
 
+def test_relevant_facts_follow_the_latest_message(mem):
+    mem.save("vmpyprod01", "disk", "/dev/sdb to extend", kind="vm")
+    mem.save("vmpydev05", "os", "Rocky 9", kind="vm")
+    chat = "estendi il disco di vmpyprod01 controlla su vmpydev05 se c'è maven"
+
+    def ents(latest):
+        return {f["entity"] for f in mem.relevant("u", chat, latest=latest)}
+
+    assert ents("controlla su vmpydev05 se c'è maven") == {"vmpydev05"}       # the host just named wins
+    assert ents("e quanta RAM ha?") == {"vmpyprod01", "vmpydev05"}             # a follow-up keeps the context
+    for i in range(30):                                                       # many general facts...
+        mem.save("infrastructure", f"setting_{i:02d}", f"value {i}")
+    got = mem.relevant("u", "maven su vmpydev05", max_facts=5)
+    assert got[0]["entity"] == "vmpydev05"                                    # ...do not push the host out
+
+
 def test_graph_edges_and_entity_delete(mem):
     mem.save("vm-105", "node", "pve2", related="pve2", kind="vm", related_kind="host")
     g = mem.graph("u")
@@ -317,18 +333,30 @@ def test_export_and_import_round_trip(sv, mem):
     mem.update_entity(mem.graph("")["nodes"][0]["id"], aliases=["d2"])
     mem.save("nas", "share", "/srv/me", private_to="")   # shared
     mem.mark_scanned("chat1", 7, facts=3)
+    mem.save_recipe("Configure system proxy", "1. set {{proxy_url}} in /etc/environment", goal="HTTP proxy", tags="proxy")
+    mem.save_recipe("My notes", "1. private step", private_to="")
+    mem.save_recipe("Alice only", "1. a", private_to="alice")
+    mem.save_document("corp-ca.crt", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", entity="proxy",
+                      description="Root CA of the proxy")
     r = c.get("/api/memory/export")
     assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
     data = r.json()
     assert data["format"] == "infrachat-memory" and len(data["facts"]) == 3 and data["scans"][0]["msgs"] == 7
+    assert {x["name"] for x in data["recipes"]} == {"Configure system proxy", "My notes"}   # not alice's private one
+    assert [d["name"] for d in data["documents"]] == ["corp-ca.crt"] and data["documents"][0]["entity"] == "proxy"
     mem.reset()
     r = c.post("/api/memory/import", content=json.dumps(data))
     assert r.status_code == 200 and r.json()["facts"] == 3 and r.json()["scans"] == 1
+    assert r.json()["recipes"] == 2 and r.json()["documents"] == 1
+    p = mem.find_recipe("", "configure system proxy")
+    assert p["goal"] == "HTTP proxy" and "{{proxy_url}}" in p["steps"]
+    d = mem.find_document("", "corp-ca.crt")
+    assert d["entity"] == "proxy" and d["content"].startswith("-----BEGIN CERTIFICATE-----")
     assert mem.scanned("chat1") == 7
     edge = mem.graph("")["edges"]
     assert len(edge) == 1 and edge[0]["label"] == "node"
     again = c.post("/api/memory/import", content=json.dumps(data)).json()
-    assert again["facts"] == 0 and again["unchanged"] == 3   # merging twice adds nothing
+    assert again["facts"] == 0 and again["recipes"] == 0 and again["documents"] == 0   # merging twice adds nothing
     assert c.post("/api/memory/import", content=b"{\"x\": 1}").status_code == 400
     bad = {**data, "facts": [{"entity": "x", "attribute": "pw", "value": "password=abcdefgh"}]}
     assert c.post("/api/memory/import", content=json.dumps(bad)).json()["skipped"] == 1   # secrets stay out

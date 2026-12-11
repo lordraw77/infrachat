@@ -44,6 +44,12 @@ def test_recipe_relevance_and_use(mem):
     got = mem.relevant_recipes("", "configura il proxy su docker3")
     assert [r["id"] for r in got] == [p["id"]]       # Italian request, English recipe
     assert mem.recipe(p["id"], "", used=True)["uses"] == 1
+    # unrelated recipes are not listed even when there are few, and the newest message comes first
+    assert mem.relevant_recipes("", "controlli sul server vmpydev05 se c'è installato maven") == []
+    mem.save_recipe("Installa e configura chrony", "1. dnf install chrony")
+    assert mem.relevant_recipes("", "controlli se c'è installato maven") == []   # "installato" alone is no match
+    assert [r["id"] for r in mem.relevant_recipes("", "monitoring agent ... e il proxy?",
+                                                  latest="e il proxy?")] == [p["id"]]
     private = mem.save_recipe("Mine", "1. a", private_to="alice")
     assert mem.recipe(private["id"], "bob") is None and mem.recipe(private["id"], "alice")
 

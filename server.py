@@ -709,13 +709,14 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
     turn = S.turns.get(session)
     user = turn.user if turn else current_user()
     if memory_enabled():
-        asked = " ".join(str(m.get("content") or "") for m in history[-7:] if m.get("role") == "user")
+        said = [str(m.get("content") or "") for m in history[-7:] if m.get("role") == "user"]
+        asked, latest = " ".join(said), (said[-1] if said else "")
         try:
             max_facts, max_chars = memory_limits()
             found: dict = {}
-            facts = memory.MEMORY.relevant(user, asked, max_facts, max_chars, info=found)
-            recipes = memory.MEMORY.relevant_recipes(user, asked)
-            docs = memory.MEMORY.relevant_documents(user, asked, {f["entity_id"] for f in facts})
+            facts = memory.MEMORY.relevant(user, asked, max_facts, max_chars, info=found, latest=latest)
+            recipes = memory.MEMORY.relevant_recipes(user, asked, latest=latest)
+            docs = memory.MEMORY.relevant_documents(user, asked, {f["entity_id"] for f in facts}, latest=latest)
             prompt += "\n\n" + memory.prompt_section(facts, recipes, docs)
             tools = tools + MEMORY_TOOLS
             if facts or recipes or docs:   # the list is shown (collapsed) in the chat: what the model was told
@@ -2223,10 +2224,12 @@ async def document_delete(did: int):
 
 @app.get("/api/memory/export")
 async def memory_export():
-    """The memory as a JSON file: every shared fact plus the caller's private ones, and the scan bookkeeping."""
+    """The memory as a JSON file: every shared fact, recipe and document plus the caller's private ones, and the scan
+    bookkeeping."""
     user = current_user()
     data = await asyncio.to_thread(memory.MEMORY.export, user)
-    audit("memory", "export", detail={"entities": len(data["entities"]), "facts": len(data["facts"])})
+    audit("memory", "export", detail={"entities": len(data["entities"]), "facts": len(data["facts"]),
+                                           "recipes": len(data["recipes"]), "documents": len(data["documents"])})
     name = f"infrachat-memory-{time.strftime('%Y%m%d-%H%M%S')}.json"
     return Response(json.dumps(data, ensure_ascii=False, indent=1), media_type="application/json",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -2234,7 +2237,8 @@ async def memory_export():
 
 @app.post("/api/memory/import")
 async def memory_import(request: Request):
-    """Merge an export into the memory: new entities and facts are added, what is already known is kept."""
+    """Merge an export into the memory: new entities, facts, recipes and documents are added, what is already known
+    is kept."""
     body = await request.body()
     if len(body) > 50 * 1024 * 1024:
         return JSONResponse({"error": "file too large (max 50 MB)"}, status_code=413)

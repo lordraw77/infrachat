@@ -112,7 +112,10 @@ _PUBLIC_PEM = re.compile(r"-----BEGIN (CERTIFICATE|TRUSTED CERTIFICATE|X509 CRL|
 _PRIVATE_PEM = re.compile(r"PRIVATE KEY( BLOCK)?-----|-----BEGIN OPENSSH PRIVATE|-----BEGIN ENCRYPTED")
 _STOP = {"the", "and", "for", "with", "from", "this", "that", "una", "uno", "per", "con", "del", "della", "dei", "sul",
          "sulla", "che", "come", "fai", "fare", "puoi", "please", "can", "you", "on", "in", "su", "di", "da", "il", "lo",
-         "la", "le", "gli", "un", "server", "host", "questo", "quest", "altro", "other", "new", "nuovo"}
+         "la", "le", "gli", "un", "server", "host", "questo", "quest", "altro", "other", "new", "nuovo",
+         # verbs of almost every request: alone they would tie a request to any recipe that installs or checks
+         "install", "installa", "installare", "installato", "installata", "installed", "controlla", "controlli",
+         "controllare", "check", "verifica", "verificare", "verify", "c'è", "presente"}
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 _LONG = re.compile(r"[A-Za-z0-9+/=_-]{32,}")   # candidate keys, tokens, hashes
 
@@ -434,11 +437,9 @@ class Memory:
                            for e in self.q("SELECT id, key, aliases FROM entities")]
         return self._names
 
-    def relevant(self, user: str, text: str, max_facts: int = MAX_INJECT_FACTS, max_chars: int = MAX_INJECT_CHARS,
-                 info: Optional[dict] = None) -> list[dict]:
-        """Facts to put in the prompt for a request: the `infrastructure` facts, the facts of every entity
-        named in `text` (by name, alias, or a value such as its IP) and the facts of their direct neighbours."""
-        low = f" {text.lower()} "
+    def _named_in(self, text: str, rows: list[sqlite3.Row]) -> set[int]:
+        """Ids of the entities named in `text`: by name, alias, or a value such as their IP or FQDN."""
+        low = f" {str(text or '').lower()} "
         tokens = set(re.findall(r"[a-z0-9][a-z0-9._:/-]*[a-z0-9]|[a-z0-9]", low))
 
         def named(key: str) -> bool:
@@ -449,23 +450,36 @@ class Memory:
             return key in tokens or bool(re.search(rf"(?<![\w.-]){re.escape(key)}(?![\w-])", low))
 
         hit = {eid for eid, key, aliases in self._all_names() if key != GLOBAL and (named(key) or any(map(named, aliases)))}
-        where, args = self._visible(user)
-        rows = self.q(f"SELECT f.*, e.name AS entity, e.key AS ekey, t.name AS target FROM facts f "
-                      f"JOIN entities e ON e.id=f.entity_id LEFT JOIN entities t ON t.id=f.target_id WHERE {where}", args)
-        for r in rows:   # an entity named through one of its values (an IP, an FQDN)
+        for r in rows:
             v = r["value"].lower()
             if len(v) >= 4 and r["attribute"] in ("ip", "ip_address", "ipv4", "ipv6", "fqdn", "hostname", "vmid",
                                                    "mac", "address", "url") and v in tokens:
                 hit.add(r["entity_id"])
+        return hit
+
+    def relevant(self, user: str, text: str, max_facts: int = MAX_INJECT_FACTS, max_chars: int = MAX_INJECT_CHARS,
+                 info: Optional[dict] = None, latest: str = "") -> list[dict]:
+        """Facts to put in the prompt for a request: the `infrastructure` facts, the facts of every entity
+        named in `text` (by name, alias, or a value such as its IP) and the facts of their direct neighbours.
+        When `latest` (the newest message) names an entity, only the entities it names count: hosts discussed
+        earlier in the chat would otherwise keep crowding the prompt after the user moved on to another one."""
+        where, args = self._visible(user)
+        rows = self.q(f"SELECT f.*, e.name AS entity, e.key AS ekey, t.name AS target FROM facts f "
+                      f"JOIN entities e ON e.id=f.entity_id LEFT JOIN entities t ON t.id=f.target_id WHERE {where}", args)
+        hit = self._named_in(latest, rows) if latest.strip() else set()
+        if not hit:
+            hit = self._named_in(text, rows)
         near = set(hit)
         for r in rows:
             if r["entity_id"] in hit and r["target_id"]:
                 near.add(r["target_id"])
             if r["target_id"] in hit:
                 near.add(r["entity_id"])
-        rank = {**{e: 2 for e in near}, **{e: 1 for e in hit}}
+        # the hosts the request names come first: the general `infrastructure` facts can be many, and placed
+        # first they used up the whole budget before the facts of the host being asked about
+        rank = {**{e: 2 for e in near}, **{e: 0 for e in hit}}
         picked = [r for r in rows if r["ekey"] == GLOBAL or r["entity_id"] in rank]
-        picked.sort(key=lambda r: (0 if r["ekey"] == GLOBAL else rank[r["entity_id"]], r["entity"], r["attribute"]))
+        picked.sort(key=lambda r: (1 if r["ekey"] == GLOBAL else rank[r["entity_id"]], r["entity"], r["attribute"]))
         out, size = [], 0
         for r in picked:
             line = len(r["statement"]) + len(r["value"]) + 30
@@ -583,14 +597,18 @@ class Memory:
                     or words & stems(f"{r['name']} {r['goal']} {r['tags']} {r['applies_to']}")]
         return [_public_recipe(r, full) for r in rows]
 
-    def relevant_recipes(self, user: str, text: str, limit: int = MAX_INJECT_RECIPES) -> list[dict]:
-        """Recipes to list in the prompt: all of them when there are few, else the ones whose name, goal or tags
-        share words with the request."""
+    def relevant_recipes(self, user: str, text: str, limit: int = MAX_INJECT_RECIPES, latest: str = "") -> list[dict]:
+        """Recipes to list in the prompt: the ones whose name, goal, tags or targets share words with the newest
+        message (`latest`), or else with the recent conversation (`text`). An unrelated recipe is never listed,
+        even when there are few: the model tends to follow whatever procedure it is shown."""
         rows = self.recipes(user, full=False)
-        want = stems(text)
-        scored = [(len(want & stems(f"{r['name']} {r['goal']} {r['tags']} {r['applies_to']}")), r) for r in rows]
-        if len(rows) > limit:
+        hay = {r["id"]: stems(f"{r['name']} {r['goal']} {r['tags']} {r['applies_to']}") for r in rows}
+        scored: list = []
+        for want in (stems(latest), stems(text)):
+            scored = [(len(want & hay[r["id"]]), r) for r in rows]
             scored = [x for x in scored if x[0]]
+            if scored:
+                break
         scored.sort(key=lambda x: (-x[0], -x[1]["uses"], x[1]["name"]))
         return [r for _, r in scored[:limit]]
 
@@ -685,15 +703,18 @@ class Memory:
         return [_public_document(r) for r in rows]
 
     def relevant_documents(self, user: str, text: str, entity_ids: Iterable[int] = (),
-                           limit: int = MAX_INJECT_DOCUMENTS) -> list[dict]:
+                           limit: int = MAX_INJECT_DOCUMENTS, latest: str = "") -> list[dict]:
         """Documents to list in the prompt: those of the entities the request is about, and those whose name or
-        description shares words with it (all of them when there are few)."""
+        description shares words with the newest message (`latest`), or else with the recent conversation."""
         docs = self.documents(user)
-        ids, want = set(entity_ids), stems(text)
-        scored = [((3 if d["entity_id"] in ids else 0) + len(want & stems(f"{d['name']} {d['description']} {d['entity'] or ''}")), d)
-                  for d in docs]
-        if len(docs) > limit:
+        ids = set(entity_ids)
+        hay = {d["id"]: stems(f"{d['name']} {d['description']} {d['entity'] or ''}") for d in docs}
+        scored: list = []
+        for want in (stems(latest), stems(text)):
+            scored = [((3 if d["entity_id"] in ids else 0) + len(want & hay[d["id"]]), d) for d in docs]
             scored = [x for x in scored if x[0]]
+            if scored:
+                break
         scored.sort(key=lambda x: (-x[0], x[1]["name"]))
         return [d for _, d in scored[:limit]]
 
@@ -728,7 +749,8 @@ class Memory:
 
     # ── export / import ────────────────────────────────────────────────────
     def export(self, user: str) -> dict:
-        """Everything `user` can see (shared facts + their private ones) and the scan bookkeeping, as plain data."""
+        """Everything `user` can see (shared facts, recipes and documents + their private ones) and the scan
+        bookkeeping, as plain data."""
         where, args = self._visible(user)
         facts = self.q(f"SELECT f.*, e.name AS entity, t.name AS target FROM facts f JOIN entities e ON e.id=f.entity_id "
                        f"LEFT JOIN entities t ON t.id=f.target_id WHERE {where} ORDER BY e.key, f.attribute, f.id", args)

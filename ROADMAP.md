@@ -36,6 +36,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.11.1:** the memory given to the model follows the host named in the newest message; only matching recipes and documents are offered.
 - **1.11.0:** recipes (reusable configuration procedures written and replayed by the model) and documents (e.g. a proxy's CA) in the memory; the history is read again when the extractor learns something new.
 - **1.10.0:** files and images in the chat (text, PDF, Word, screenshots read by a vision model); Models tab; memory export/import, a navigable graph, configurable memory size, the facts used shown in the chat.
 - **1.9.0:** long-term memory of infrastructure facts learned from the chats (history included), shared or private, with a graph view.
