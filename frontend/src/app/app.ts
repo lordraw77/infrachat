@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
-import { ApiService, AuthConfig, ChatEvent, ChatFile, ChatInfo, MemUsed, Status, Upload, User } from './api.service';
+import { ApiService, AuthConfig, ChatEvent, ChatFile, ChatInfo, MemRef, MemUsed, Status, Upload, User } from './api.service';
 import { md } from './markdown';
 import { ConfigPage } from './config';
 import { LoginPage } from './login';
@@ -13,6 +13,8 @@ interface Item {
   text?: string;   // user/err text, or the markdown source of an answer
   files?: ChatFile[];   // user: attached files
   facts?: { entity: string; items: MemUsed[] }[];   // memory: the facts given to the model, by entity
+  recipes?: MemRef[];     // memory: recipes and documents offered to the model
+  documents?: MemRef[];
   html?: string;
   // step
   id?: string;
@@ -454,11 +456,15 @@ export class App {
       case 'llm': break;
       case 'memory': {
         const more = (e.data.available ?? 0) > e.data.facts;
-        const text = `🧠 ${e.data.facts}${more ? ' of ' + e.data.available : ''} fact${e.data.facts === 1 && !more ? '' : 's'} from memory`
-          + (more ? ' (limit reached: raise it in Configuration › General)' : '');
+        const rec = e.data.recipes ?? [], docs = e.data.documents ?? [];
+        const text = `🧠 ${e.data.facts}${more ? ' of ' + e.data.available : ''} fact${e.data.facts === 1 && !more ? '' : 's'}`
+          + (rec.length ? ` · ${rec.length} recipe${rec.length === 1 ? '' : 's'}` : '')
+          + (docs.length ? ` · ${docs.length} document${docs.length === 1 ? '' : 's'}` : '') + ' from memory'
+          + (more ? ' (fact limit reached: raise it in Configuration › General)' : '');
         const groups = new Map<string, MemUsed[]>();
         for (const f of e.data.items ?? []) groups.set(f.entity, [...(groups.get(f.entity) ?? []), f]);
-        st.push(groups.size ? { kind: 'memory', text, facts: [...groups].map(([entity, items]) => ({ entity, items })) }
+        st.push(groups.size || rec.length || docs.length
+          ? { kind: 'memory', text, facts: [...groups].map(([entity, items]) => ({ entity, items })), recipes: rec, documents: docs }
           : { kind: 'meta', text });   // chats saved before the list existed
         break;
       }

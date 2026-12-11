@@ -10,11 +10,11 @@ InfraChat keeps one **central, append-only history** of everything that happens:
 | --- | --- | --- |
 | `auth` | `login`, `logout`, `register` | user, address, browser; failed and blocked attempts with the reason |
 | `user` | `create`, `update`, `delete`, `password-change`, `password-reset`, `profile` | who did it to whom; sessions closed |
-| `chat` | `message`, `route`, `answer`, `turn`, `stopped`, `error`, `open`, `delete`, `stop`, `adopt-legacy` | the full text of your message and of the answer (up to 4000 characters), how the request was routed, total time and tokens |
+| `chat` | `message`, `attachment`, `route`, `answer`, `turn`, `stopped`, `error`, `open`, `delete`, `stop`, `adopt-legacy` | the full text of your message and of the answer (up to 4000 characters), how the request was routed, total time and tokens |
 | `llm` | `completion` | provider, model, round, prompt/completion tokens, duration, number of tool calls |
 | `tool` | one entry per tool name | **arguments**, the **result** (up to 4000 characters), success or error, duration |
 | `config` | `change`, `provider`, `model`, `mcp.restart`, `rejected` | every `.env` variable that changed, with old and new value |
-| `memory` | `fact.add`, `fact.edit`, `fact.delete`, `entity.edit`, `entity.delete`, `rescan` | the fact (the value only for shared facts) |
+| `memory` | `fact.add`, `fact.edit`, `fact.delete`, `entity.edit`, `entity.delete`, `recipe.add`, `recipe.edit`, `recipe.delete`, `document.add`, `document.edit`, `document.delete`, `rescan`, `export`, `import` | the fact (the value only for shared facts), the recipe or document name and id, counts for export/import |
 | `audit` | `export` | which filters were exported |
 | `system` | `start` | version, provider, model, MCPs, whether authentication is on |
 

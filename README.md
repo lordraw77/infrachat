@@ -26,7 +26,7 @@ InfraChat is a web UI (Angular + FastAPI) in front of an LLM agent that talks to
 - Cap on tool-call rounds per request; crashed MCP servers are detected and restarted automatically
 - **Multi-user**: LDAP sign-in (a light LDAP server, lldap, is part of the compose file; any LDAP server works), self-registration from the portal, a user-management page, profile and password change. No internal permissions: if you can sign in you can do everything
 - **Files and images in the chat**: attach (📎, paste or drop) logs, configs, PDF, Word files and screenshots; text is added to the message, images are read by a vision model (e.g. `qwen3-vl` on Ollama), so any chat model can use them
-- **Long-term memory**: facts about your infrastructure (IPs, DNS, proxies, roles, services, config paths) learned from the conversations, including the old ones, and given to the model when a request mentions them; shared or private, editable, with a graph view
+- **Long-term memory**: facts about your infrastructure (IPs, DNS, proxies, roles, services, config paths) learned from the conversations, including the old ones, and given to the model when a request mentions them; shared or private, editable, with a graph view; **recipes** (reusable configuration procedures the model writes and replays on other servers) and **documents** (e.g. a proxy's CA certificate)
 - A central, append-only **audit trail** (who signed in, what was asked, every model and tool call with arguments and result, every configuration change), searchable and exportable
 - Per-user chat history with search, copy of an answer or of the whole chat as markdown, light/dark themes, works behind a reverse proxy
 - Multi-architecture Docker image (`linux/amd64`, `linux/arm64`)

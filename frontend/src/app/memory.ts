@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService, MemEntity, MemFact, MemFactInput, MemGraph, MemStatus } from './api.service';
+import { DocumentsPanel, RecipesPanel } from './knowhow';
 
 interface GNode { id: number; name: string; kind: string; facts: number; x: number; y: number }
 interface GEdge { id: number; a: GNode; b: GNode; label: string }
@@ -97,7 +98,7 @@ function layout(g: MemGraph, linkedOnly: boolean): { nodes: GNode[]; edges: GEdg
 
 @Component({
   selector: 'app-memory',
-  imports: [FormsModule],
+  imports: [FormsModule, RecipesPanel, DocumentsPanel],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="cfg memory">
@@ -112,12 +113,12 @@ function layout(g: MemGraph, linkedOnly: boolean): { nodes: GNode[]; edges: GEdg
       @if (st(); as s) {
         <div class="card row">
           @if (!s.enabled) { <span class="err">The memory is turned off (Configuration › General).</span> }
-          <span><b>{{ s.facts }}</b> facts · <b>{{ s.entities }}</b> entities</span>
+          <span><b>{{ s.facts }}</b> facts · <b>{{ s.entities }}</b> entities · <b>{{ s.recipes }}</b> recipes · <b>{{ s.documents }}</b> documents</span>
           <span class="meta">history read: {{ s.scanned }}/{{ s.chats }} chats{{ s.errors ? ' · ' + s.errors + ' with errors' : '' }}</span>
           @if (s.queued) { <span class="meta">⏳ reading {{ s.queued }} chat{{ s.queued === 1 ? '' : 's' }}…</span> }
           <span class="meta">model: {{ s.provider }} / {{ s.model }}</span>
           <span class="grow"></span>
-          <button type="button" [disabled]="!s.enabled || busy()" (click)="rescan(false)" title="Read the messages not read yet">Read new messages</button>
+          <button type="button" [disabled]="!s.enabled || busy()" (click)="rescan(false)" title="Read the messages not read yet (and the chats read by an older version of the extractor)">Read new messages</button>
           <button type="button" [disabled]="!s.enabled || busy()" (click)="rescan(true)" title="Read every chat again from the start">Re-read all history</button>
           <a class="btn" href="/api/memory/export" download title="Download the memory as JSON (shared facts and your private ones)">⬇ Export</a>
           <button type="button" [disabled]="busy()" (click)="file.click()" title="Merge a memory export into this one">⬆ Import</button>
@@ -129,10 +130,16 @@ function layout(g: MemGraph, linkedOnly: boolean): { nodes: GNode[]; edges: GEdg
 
       <div class="tabs" role="tablist">
         <button type="button" class="tab" [class.active]="mode() === 'list'" (click)="mode.set('list')">Facts</button>
+        <button type="button" class="tab" [class.active]="mode() === 'recipes'" (click)="mode.set('recipes')">Recipes</button>
+        <button type="button" class="tab" [class.active]="mode() === 'documents'" (click)="mode.set('documents')">Documents</button>
         <button type="button" class="tab" [class.active]="mode() === 'graph'" (click)="showGraph()">Graph</button>
       </div>
 
-      @if (mode() === 'list') {
+      @if (mode() === 'recipes') { <app-recipes (changed)="status()" /> }
+      @if (mode() === 'documents') { <app-documents (changed)="status()" /> }
+
+      @if (mode() === 'recipes' || mode() === 'documents') {
+      } @else if (mode() === 'list') {
         <form class="card auditbar" (submit)="$event.preventDefault(); load()">
           <input class="grow" name="q" [(ngModel)]="q" placeholder="Search host, IP, service, attribute…" aria-label="Search">
           <select name="kind" [(ngModel)]="kind" (change)="load()" aria-label="Kind"><option value="">all kinds</option>
@@ -263,7 +270,7 @@ export class MemoryPage {
   close = output<void>();
   protected readonly Math = Math;
 
-  mode = signal<'list' | 'graph'>('list');
+  mode = signal<'list' | 'graph' | 'recipes' | 'documents'>('list');
   st = signal<MemStatus | null>(null);
   entities = signal<MemEntity[]>([]);
   kinds = signal<string[]>([]);
@@ -322,7 +329,7 @@ export class MemoryPage {
     } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
   }
 
-  private refresh() { return this.mode() === 'graph' ? this.showGraph() : this.load(); }
+  private refresh() { return this.mode() === 'graph' ? this.showGraph() : this.mode() === 'list' ? this.load() : undefined; }
 
   async showGraph() {
     this.mode.set('graph');
@@ -421,7 +428,7 @@ export class MemoryPage {
     if (!confirm(`Merge "${f.name}" into the memory? New facts are added, the ones already known are kept.`)) return;
     return this.act('', async () => {
       const r = await this.api.memoryImport(await f.text());
-      this.msg.set({ ok: true, text: `Imported ${r.facts} facts and ${r.entities} entities` +
+      this.msg.set({ ok: true, text: `Imported ${r.facts} facts, ${r.entities} entities, ${r.recipes} recipes and ${r.documents} documents` +
         (r.unchanged ? ` · ${r.unchanged} already known` : '') + (r.skipped ? ` · ${r.skipped} skipped` : '') });
       if (this.mode() === 'graph') await this.showGraph();
     });
@@ -437,7 +444,7 @@ export class MemoryPage {
   }
 
   rescan(all: boolean) {
-    if (all && !confirm('Read every conversation again from the start? Facts are kept and refreshed; it costs one model call per chat or more.')) return;
+    if (all && !confirm('Read every conversation again from the start? Facts, recipes and documents are kept and refreshed; it costs one model call per chat or more.')) return;
     return this.act('', async () => {
       const r = await this.api.memoryRescan(all);
       this.msg.set({ ok: true, text: r.queued ? `${r.queued} chats queued` : 'nothing new to read' });

@@ -469,7 +469,7 @@ def memory_backfill() -> int:
         except (OSError, ValueError, KeyError):
             continue
     if n:
-        log(f"memory: {n} chats queued for fact extraction")
+        log(f"memory: {n} chats queued for extraction (facts, recipes, documents)")
     return n
 
 
@@ -714,12 +714,16 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
             max_facts, max_chars = memory_limits()
             found: dict = {}
             facts = memory.MEMORY.relevant(user, asked, max_facts, max_chars, info=found)
-            prompt += "\n\n" + memory.prompt_section(facts)
+            recipes = memory.MEMORY.relevant_recipes(user, asked)
+            docs = memory.MEMORY.relevant_documents(user, asked, {f["entity_id"] for f in facts})
+            prompt += "\n\n" + memory.prompt_section(facts, recipes, docs)
             tools = tools + MEMORY_TOOLS
-            if facts:   # the list is shown (collapsed) in the chat: what the model was told
+            if facts or recipes or docs:   # the list is shown (collapsed) in the chat: what the model was told
                 emit("memory", {"facts": len(facts), "available": found.get("available", len(facts)), "items": [
                     {"id": f["id"], "entity": f["entity"], "attribute": f["attribute"], "value": f["value"],
-                     "private": f["private"], "source": f["source"]} for f in facts]})
+                     "private": f["private"], "source": f["source"]} for f in facts],
+                    "recipes": [{"id": r["id"], "name": r["name"], "goal": r["goal"]} for r in recipes],
+                    "documents": [{"id": d["id"], "name": d["name"], "kind": d["kind"]} for d in docs]})
         except Exception as exc:  # noqa: BLE001 - the memory must never break a chat
             log(f"memory: lookup failed: {type(exc).__name__}: {exc}")
     system = {"role": "system", "content": prompt}
@@ -1989,15 +1993,24 @@ async def memory_status():
     return await asyncio.to_thread(get)
 
 
+def memory_rescan_now(everything: bool) -> int:
+    """Queue the chats for the extractor: those with unread messages (or read by an older extractor), or every
+    chat from the start."""
+    if everything:
+        memory.MEMORY.forget_scans()
+    return memory_backfill()
+
+
+memory.RESCAN = memory_rescan_now   # the memory_rescan tool of the chat model
+
+
 @app.post("/api/memory/rescan")
 async def memory_rescan(request: Request):
     """Read the history again: only the new messages, or (`all`) every chat from the start."""
     b = await request.json() if (await request.body()) else {}
     if not memory_enabled():
         return JSONResponse({"error": "the memory is turned off (Configuration > General)"}, status_code=409)
-    if b.get("all"):
-        await asyncio.to_thread(memory.MEMORY.forget_scans)
-    n = await asyncio.to_thread(memory_backfill)
+    n = await asyncio.to_thread(memory_rescan_now, bool(b.get("all")))
     audit("memory", "rescan", target="all" if b.get("all") else "new", detail={"queued": n})
     return {"queued": n}
 
@@ -2072,6 +2085,140 @@ async def memory_entity_delete(eid: int):
         return _mem_error(exc)
     audit("memory", "entity.delete", target=str(eid), detail={"id": eid, "facts": n})
     return {"ok": True, "facts": n}
+
+
+# recipes and documents
+def _mem_body_private(b: dict, user: str) -> str:
+    return user if b.get("private") else ""
+
+
+@app.get("/api/memory/recipes")
+async def recipes_list(q: str = ""):
+    return {"recipes": await asyncio.to_thread(memory.MEMORY.recipes, current_user(), q[:200])}
+
+
+@app.post("/api/memory/recipes")
+async def recipe_add(request: Request):
+    b = await request.json()
+    user = current_user()
+    try:
+        r = await asyncio.to_thread(lambda: memory.MEMORY.save_recipe(
+            str(b.get("name", "")), str(b.get("steps", "")), goal=str(b.get("goal", "")),
+            applies_to=str(b.get("applies_to", "")), params=b.get("params"), verify=str(b.get("verify", "")),
+            tags=str(b.get("tags", "")), private_to=_mem_body_private(b, user), source="user", author=user))
+    except (ValueError, TypeError) as exc:
+        return _mem_error(exc)
+    if r["action"] == "skipped":
+        return JSONResponse({"error": r.get("reason", "not saved")}, status_code=400)
+    rec = memory.MEMORY.recipe(r["id"], user) or {}
+    audit("memory", "recipe.add" if r["action"] == "added" else "recipe.edit", target=rec.get("name", ""), detail={"id": r["id"]})
+    return {**r, "recipe": rec}
+
+
+@app.put("/api/memory/recipes/{rid}")
+async def recipe_edit(rid: int, request: Request):
+    b = await request.json()
+    user = current_user()
+    try:
+        cur = memory.MEMORY.recipe(rid, user)
+        if cur is None:
+            raise KeyError("recipe not found")
+        if "private" in b and bool(b["private"]) != cur["private"]:
+            await asyncio.to_thread(memory.MEMORY.set_recipe_private, rid, user, bool(b["private"]))
+        if any(k in b for k in ("name", "steps", "goal", "applies_to", "params", "verify", "tags")):
+            r = await asyncio.to_thread(lambda: memory.MEMORY.save_recipe(
+                str(b.get("name", cur["name"])), str(b.get("steps", cur["steps"])), goal=str(b.get("goal", cur["goal"])),
+                applies_to=str(b.get("applies_to", cur["applies_to"])), params=b.get("params", cur["params"]),
+                verify=str(b.get("verify", cur["verify"])), tags=str(b.get("tags", cur["tags"])), source="user",
+                author=user, rid=rid, user=user))
+            if r["action"] == "skipped":
+                return JSONResponse({"error": r.get("reason", "not saved")}, status_code=400)
+    except (KeyError, ValueError, TypeError) as exc:
+        return _mem_error(exc)
+    rec = memory.MEMORY.recipe(rid, user) or {}
+    audit("memory", "recipe.edit", target=rec.get("name", ""), detail={"id": rid, "private": rec.get("private")})
+    return {"recipe": rec}
+
+
+@app.delete("/api/memory/recipes/{rid}")
+async def recipe_delete(rid: int):
+    try:
+        r = await asyncio.to_thread(memory.MEMORY.delete_recipe, rid, current_user())
+    except KeyError as exc:
+        return _mem_error(exc)
+    audit("memory", "recipe.delete", target=r["name"], detail={"id": rid})
+    return {"ok": True}
+
+
+@app.get("/api/memory/documents")
+async def documents_list(q: str = ""):
+    return {"documents": await asyncio.to_thread(memory.MEMORY.documents, current_user(), q[:200]),
+            "kinds": list(memory.DOC_KINDS)}
+
+
+@app.get("/api/memory/documents/{did}")
+async def document_get(did: int, download: int = 0):
+    d = await asyncio.to_thread(memory.MEMORY.document, did, current_user())
+    if d is None:
+        return JSONResponse({"error": "document not found"}, status_code=404)
+    if download:
+        return Response(d["content"], media_type="application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{attachments.safe_name(d["name"])}"',
+                                 "X-Content-Type-Options": "nosniff"})
+    return {"document": d}
+
+
+@app.post("/api/memory/documents")
+async def document_add(request: Request):
+    b = await request.json()
+    user = current_user()
+    try:
+        r = await asyncio.to_thread(lambda: memory.MEMORY.save_document(
+            str(b.get("name", "")), str(b.get("content", "")), kind=str(b.get("kind", "")),
+            entity=str(b.get("entity", "") or ""), description=str(b.get("description", "")),
+            private_to=_mem_body_private(b, user), source="user", author=user))
+    except (ValueError, TypeError) as exc:
+        return _mem_error(exc)
+    if r["action"] == "skipped":
+        return JSONResponse({"error": r.get("reason", "not saved")}, status_code=400)
+    d = memory.MEMORY.document(r["id"], user) or {}
+    audit("memory", "document.add" if r["action"] == "added" else "document.edit", target=d.get("name", ""),
+          detail={"id": r["id"], "kind": d.get("kind"), "size": d.get("size")})
+    return {**r, "document": {k: v for k, v in d.items() if k != "content"}}
+
+
+@app.put("/api/memory/documents/{did}")
+async def document_edit(did: int, request: Request):
+    b = await request.json()
+    user = current_user()
+    try:
+        cur = memory.MEMORY.document(did, user)
+        if cur is None:
+            raise KeyError("document not found")
+        if "private" in b and bool(b["private"]) != cur["private"]:
+            await asyncio.to_thread(memory.MEMORY.set_document_private, did, user, bool(b["private"]))
+        if any(k in b for k in ("name", "content", "kind", "entity", "description")):
+            r = await asyncio.to_thread(lambda: memory.MEMORY.save_document(
+                str(b.get("name", cur["name"])), str(b.get("content", cur["content"])), kind=str(b.get("kind", cur["kind"])),
+                entity=str(b.get("entity", cur["entity"] or "") or ""), description=str(b.get("description", cur["description"])),
+                source="user", author=user, did=did, user=user))
+            if r["action"] == "skipped":
+                return JSONResponse({"error": r.get("reason", "not saved")}, status_code=400)
+    except (KeyError, ValueError, TypeError) as exc:
+        return _mem_error(exc)
+    d = memory.MEMORY.document(did, user) or {}
+    audit("memory", "document.edit", target=d.get("name", ""), detail={"id": did, "private": d.get("private")})
+    return {"document": {k: v for k, v in d.items() if k != "content"}}
+
+
+@app.delete("/api/memory/documents/{did}")
+async def document_delete(did: int):
+    try:
+        d = await asyncio.to_thread(memory.MEMORY.delete_document, did, current_user())
+    except KeyError as exc:
+        return _mem_error(exc)
+    audit("memory", "document.delete", target=d["name"], detail={"id": did})
+    return {"ok": True}
 
 
 @app.get("/api/memory/export")

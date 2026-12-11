@@ -217,3 +217,9 @@ form.drop{outline:2px dashed var(--acc);outline-offset:2px}
 .memused summary::before{content:"▸ "}.memused[open] summary::before{content:"▾ "}
 .memused table{margin:6px 0;font-size:12px;width:auto;max-width:100%}.memused td{padding:2px 10px 2px 0;vertical-align:top;word-break:break-word}
 .memused td:first-child{color:var(--acc);white-space:nowrap}
+.memlist{margin:2px 0 6px;padding-left:18px;font-size:12px}
+.recipe-body{border-left:2px solid var(--bd);padding:4px 10px;margin:6px 0;overflow-x:auto}
+.recipe-body pre{white-space:pre-wrap}
+.doc-body{max-height:420px;overflow:auto;white-space:pre;margin-top:6px}
+.card textarea{width:100%;font:inherit;font-size:13px;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:2px;padding:6px 8px;margin:4px 0 8px;box-sizing:border-box}
+a.btn.mini{padding:2px 8px;font-size:12px}

@@ -4,8 +4,19 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-11
+
+### Added
+- **Recipes.** Reusable, parameterised procedures (*Configure system proxy (Debian/Ubuntu)*) with goal, where they apply, `{{parameters}}`, numbered steps with exact commands and files, and verification. The chat model saves one after a configuration likely to be repeated, or when asked (`recipe_save`); the background extraction learns them from the history too. Recipes matching a request are listed in the prompt; the model fetches one (`recipe_find`), applies it to the new server and saves an improved version when it has to deviate (previous steps kept). Hand-written or chat-written recipes are never replaced by the extractor. Memory page tab *Recipes*; `GET/POST /api/memory/recipes`, `PUT/DELETE /api/memory/recipes/{id}`.
+- **Documents.** Reference texts in the memory: public certificates (a proxy's CA to trust on new hosts), configuration files, scripts, optionally tied to an entity and listed to the model when a request is about it (`document_get`, `document_save`). Private keys and credentials are refused; up to 256 KB each. Memory page tab *Documents* (create from a file, download); `/api/memory/documents` endpoints.
+- **The history is read again when the extractor learns something new.** Each chat remembers the extractor version that read it; at start-up the chats read by an older one are read again from the start (once), so the existing history produces recipes and documents too. PEM certificates found in the chats (attachments, files read by a tool, pasted) become documents verbatim; configuration files and scripts proposed by the extractor are kept only if their text is really in the chat. The chat model can start a re-read when asked (`memory_rescan`).
+- Export/import of the memory includes recipes and documents; the 🧠 line in the chat also lists the recipes and documents offered.
+
 ### Fixed
 - An image model that does not answer in time is reported as too slow (with a hint to pick a faster or cloud one), instead of suggesting that it cannot read images.
+
+### Upgrade notes
+- At the first start every chat is read again once (the extractor now also finds recipes and documents): with a local model on CPU this takes time and keeps Ollama busy, like the first start of 1.9.0. Choose a faster memory model in *Configuration › Models* first if needed.
 
 ## [1.10.0] - 2026-12-10
 

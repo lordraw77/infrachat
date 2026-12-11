@@ -12,11 +12,20 @@ Facts come from three sources: the background extractor (a model reads the chats
 `memory_save` tool the chat model can call, and the Memory page (`source = "user"`). Facts edited by a
 user are never overwritten by the extractor.
 
+Two more kinds of knowledge live next to the facts:
+
+* **recipes**: reusable, parameterised procedures (\"configure the system proxy on a Debian server\") written by
+  the chat model after doing a configuration with the user, by the extractor from the history, or by hand. When a
+  request matches one, the model fetches it and follows it on the new target, and improves it if it had to deviate;
+* **documents**: reference texts tied to an entity: public certificates (the CA of a proxy), configuration files,
+  scripts. Private keys are always refused.
+
 Secrets never enter the memory: the chat text is masked before extraction and facts that still look like
 credentials are rejected."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
@@ -49,8 +58,16 @@ ATTRIBUTE_ALIASES = {"ip_address": "ip", "ipaddress": "ip", "ip_addr": "ip", "ip
                      "nameservers": "dns_servers", "nameserver": "dns_servers", "default_gateway": "gateway",
                      "gw": "gateway", "fqdn": "hostname", "host_name": "hostname"}
 EXPORT_FORMAT = "infrachat-memory"
+# Bumped when the extractor learns to find something new: chats read by an older version are read again from the
+# start at the next start-up (1: facts; 2: recipes and documents).
+EXTRACTOR_VERSION = 2
 MAX_INJECT_FACTS = 60
 MAX_INJECT_CHARS = 6000
+MAX_INJECT_RECIPES = 8
+MAX_INJECT_DOCUMENTS = 8
+DOC_KINDS = ("certificate", "config", "script", "note", "other")
+MAX_DOC_BYTES = 256 * 1024
+MAX_RECIPE_STEPS = 20000
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entities (
@@ -68,12 +85,34 @@ CREATE TABLE IF NOT EXISTS facts (
     created REAL NOT NULL, updated REAL NOT NULL, seen INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS facts_entity ON facts(entity_id, attribute);
 CREATE INDEX IF NOT EXISTS facts_target ON facts(target_id);
+CREATE TABLE IF NOT EXISTS recipes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, name TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '',
+    applies_to TEXT NOT NULL DEFAULT '', params TEXT NOT NULL DEFAULT '[]', steps TEXT NOT NULL,
+    verify TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT 'shared', owner TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'chat',
+    chat TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', previous TEXT NOT NULL DEFAULT '',
+    version INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, last_used REAL,
+    created REAL NOT NULL, updated REAL NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS recipes_key ON recipes(key, scope, owner);
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'other',
+    entity_id INTEGER REFERENCES entities(id) ON DELETE SET NULL, description TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'shared', owner TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'chat', chat TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '',
+    created REAL NOT NULL, updated REAL NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS documents_key ON documents(key, scope, owner);
 CREATE TABLE IF NOT EXISTS scans (
     chat TEXT PRIMARY KEY, msgs INTEGER NOT NULL DEFAULT 0, at REAL NOT NULL, facts INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT '');
 """
 
 _SECRETISH = re.compile(r"(?i)(pass(word|wd)?|secret|token|api[_-]?key|private key|bearer)\s*[:=]\s*\S{4,}|-----BEGIN")
+_PUBLIC_PEM = re.compile(r"-----BEGIN (CERTIFICATE|TRUSTED CERTIFICATE|X509 CRL|CERTIFICATE REQUEST|NEW CERTIFICATE "
+                         r"REQUEST|PUBLIC KEY|PGP PUBLIC KEY BLOCK)-----.*?-----END \1-----", re.S)
+_PRIVATE_PEM = re.compile(r"PRIVATE KEY( BLOCK)?-----|-----BEGIN OPENSSH PRIVATE|-----BEGIN ENCRYPTED")
+_STOP = {"the", "and", "for", "with", "from", "this", "that", "una", "uno", "per", "con", "del", "della", "dei", "sul",
+         "sulla", "che", "come", "fai", "fare", "puoi", "please", "can", "you", "on", "in", "su", "di", "da", "il", "lo",
+         "la", "le", "gli", "un", "server", "host", "questo", "quest", "altro", "other", "new", "nuovo"}
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 _LONG = re.compile(r"[A-Za-z0-9+/=_-]{32,}")   # candidate keys, tokens, hashes
 
@@ -85,6 +124,27 @@ def norm(name: str) -> str:
 
 def _clean(v: Any, limit: int) -> str:
     return re.sub(r"\s+", " ", str(v if v is not None else "")).strip()[:limit]
+
+
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")[:120]
+
+
+def stems(text: str) -> set[str]:
+    """Rough word stems for matching a request with recipes and documents, across Italian and English
+    (\"configura\" ~ \"configure\", \"proxy\" = \"proxy\")."""
+    return {w[:6] for w in re.findall(r"[a-z0-9][a-z0-9._-]+", str(text or "").lower()) if len(w) >= 3 and w not in _STOP}
+
+
+def document_problem(content: str) -> str:
+    """Why `content` cannot be kept as a document ('' when it can): private keys and credentials are refused,
+    public certificates and keys are fine."""
+    if _PRIVATE_PEM.search(content):
+        return "contains a private key: private keys are never stored (keep only where the key file is)"
+    rest = _PUBLIC_PEM.sub("", content)
+    if store.MASK in rest or _SECRETISH.search(rest):
+        return "looks like it contains a password, token or key: remove it or replace it with a placeholder"
+    return ""
 
 
 def looks_secret(*texts: str) -> bool:
@@ -120,6 +180,9 @@ class Memory:
             c.execute("PRAGMA journal_mode=WAL")
             c.execute("PRAGMA foreign_keys=ON")
             c.executescript(SCHEMA)
+            if "version" not in {r[1] for r in c.execute("PRAGMA table_info(scans)")}:   # memory.db of 1.9/1.10
+                c.execute("ALTER TABLE scans ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+                c.commit()
             self._local.c, self._local.path = c, self.path
         return c
 
@@ -136,7 +199,8 @@ class Memory:
 
     def reset(self) -> None:
         """Remove everything (tests)."""
-        self._write(lambda c: c.executescript("DELETE FROM facts; DELETE FROM entities; DELETE FROM scans;"))
+        self._write(lambda c: c.executescript("DELETE FROM documents; DELETE FROM recipes; DELETE FROM facts; "
+                                              "DELETE FROM entities; DELETE FROM scans;"))
 
     # ── entities ───────────────────────────────────────────────────────────
     def _entity(self, c: sqlite3.Connection, name: str, kind: str = "") -> int:
@@ -419,13 +483,232 @@ class Memory:
 
     def stats(self) -> dict:
         r = self.q("SELECT (SELECT COUNT(*) FROM entities) AS entities, (SELECT COUNT(*) FROM facts) AS facts, "
-                   "(SELECT COUNT(*) FROM scans) AS scanned, (SELECT COUNT(*) FROM scans WHERE error<>'') AS errors")[0]
+                   "(SELECT COUNT(*) FROM recipes) AS recipes, (SELECT COUNT(*) FROM documents) AS documents, "
+                   f"(SELECT COUNT(*) FROM scans WHERE version>={EXTRACTOR_VERSION}) AS scanned, "
+                   "(SELECT COUNT(*) FROM scans WHERE error<>'') AS errors")[0]
         return dict(r)
+
+    # ── recipes ────────────────────────────────────────────────────────────
+    def _visible_plain(self, user: str) -> tuple[str, list]:
+        return "(scope='shared' OR owner=?)", [user or "\0"]
+
+    def save_recipe(self, name: str, steps: str, *, goal: str = "", applies_to: str = "", params: Any = None,
+                    verify: str = "", tags: str = "", private_to: str = "", source: str = "chat", chat: str = "",
+                    author: str = "", rid: Optional[int] = None, user: str = "") -> dict:
+        """Add a recipe, or a new version of an existing one (same id, or same name in the same visibility).
+        Returns {"id", "action": added|updated|unchanged|skipped, "reason"?}. A recipe written or edited by a
+        person or by the chat model is never replaced by the background extractor."""
+        name = _clean(name, 120)
+        steps = str(steps or "").strip()[:MAX_RECIPE_STEPS]
+        goal, applies_to = _clean(goal, 500), _clean(applies_to, 300)
+        verify, tags = str(verify or "").strip()[:4000], _clean(tags, 200)
+        plist = _params(params)
+        if not name or not steps:
+            return {"action": "skipped", "reason": "a recipe needs a name and its steps"}
+        if looks_secret(steps, verify, goal, " ".join(p.get("example", "") for p in plist)):
+            return {"action": "skipped", "reason": "looks like it contains a secret: use a {{parameter}} instead"}
+        key = slug(name)
+        scope, owner = ("private", private_to) if private_to else ("shared", "")
+
+        def fn(c: sqlite3.Connection) -> dict:
+            now = time.time()
+            if rid is not None:
+                old = c.execute("SELECT * FROM recipes WHERE id=? AND (scope='shared' OR owner=?)",
+                                (rid, user or private_to or "\0")).fetchone()
+                if old is None:
+                    raise KeyError("recipe not found")
+            else:
+                old = c.execute("SELECT * FROM recipes WHERE key=? AND scope=? AND owner=?", (key, scope, owner)).fetchone()
+            if old is None:
+                cur = c.execute("INSERT INTO recipes(key, name, goal, applies_to, params, steps, verify, tags, scope, owner, "
+                                "source, chat, author, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                (key, name, goal, applies_to, json.dumps(plist), steps, verify, tags, scope, owner,
+                                 source, chat, author, now, now))
+                return {"id": cur.lastrowid, "action": "added"}
+            if source == "extract" and old["source"] != "extract":
+                return {"id": old["id"], "action": "skipped", "reason": "written by a person or during a chat"}
+            same = (old["steps"].strip() == steps and old["goal"] == (goal or old["goal"])
+                    and old["verify"].strip() == (verify or old["verify"]).strip()
+                    and json.loads(old["params"] or "[]") == (plist or json.loads(old["params"] or "[]")))
+            if same and (old["name"] == name or rid is None) and old["tags"] == (tags or old["tags"]):
+                return {"id": old["id"], "action": "unchanged"}
+            if rid is not None and c.execute("SELECT 1 FROM recipes WHERE key=? AND scope=? AND owner=? AND id<>?",
+                                             (key, old["scope"], old["owner"], old["id"])).fetchone():
+                raise ValueError(f"another recipe is already called {name!r}")
+            name_ = name if rid is not None else old["name"]   # a new version keeps the name as first written
+            c.execute("UPDATE recipes SET key=?, name=?, goal=?, applies_to=?, params=?, steps=?, verify=?, tags=?, "
+                      "source=?, chat=coalesce(nullif(?, ''), chat), author=?, previous=?, version=version+1, updated=? "
+                      "WHERE id=?",
+                      (key, name_, goal or old["goal"], applies_to or old["applies_to"],
+                       json.dumps(plist or json.loads(old["params"] or "[]")), steps, verify or old["verify"],
+                       tags or old["tags"], source if source != "extract" else old["source"], chat, author or old["author"],
+                       old["steps"] if old["steps"].strip() != steps else old["previous"], now, old["id"]))
+            return {"id": old["id"], "action": "updated"}
+        return self._write(fn)
+
+    def set_recipe_private(self, rid: int, user: str, private: bool) -> None:
+        def fn(c: sqlite3.Connection) -> None:
+            r = c.execute("SELECT * FROM recipes WHERE id=? AND (scope='shared' OR owner=?)", (rid, user or "\0")).fetchone()
+            if r is None:
+                raise KeyError("recipe not found")
+            scope, owner = ("private", user) if private else ("shared", "")
+            if c.execute("SELECT 1 FROM recipes WHERE key=? AND scope=? AND owner=? AND id<>?",
+                         (r["key"], scope, owner, rid)).fetchone():
+                raise ValueError("a recipe with the same name already exists there")
+            c.execute("UPDATE recipes SET scope=?, owner=?, updated=? WHERE id=?", (scope, owner, time.time(), rid))
+        self._write(fn)
+
+    def recipe(self, rid: int, user: str, used: bool = False) -> Optional[dict]:
+        where, args = self._visible_plain(user)
+        rows = self.q(f"SELECT * FROM recipes WHERE id=? AND {where}", [rid, *args])
+        if not rows:
+            return None
+        if used:
+            self._write(lambda c: c.execute("UPDATE recipes SET uses=uses+1, last_used=? WHERE id=?", (time.time(), rid)))
+            rows = self.q("SELECT * FROM recipes WHERE id=?", [rid])
+        return _public_recipe(rows[0], full=True)
+
+    def find_recipe(self, user: str, name: str) -> Optional[dict]:
+        where, args = self._visible_plain(user)
+        rows = self.q(f"SELECT id FROM recipes WHERE key=? AND {where} ORDER BY scope='private' DESC", [slug(name), *args])
+        return self.recipe(rows[0]["id"], user) if rows else None
+
+    def recipes(self, user: str, q: str = "", full: bool = True) -> list[dict]:
+        where, args = self._visible_plain(user)
+        rows = self.q(f"SELECT * FROM recipes WHERE {where} ORDER BY name", args)
+        if q.strip():
+            want = q.strip().lower()
+            words = stems(q)
+            rows = [r for r in rows if want in f"{r['name']} {r['goal']} {r['tags']} {r['applies_to']} {r['steps']}".lower()
+                    or words & stems(f"{r['name']} {r['goal']} {r['tags']} {r['applies_to']}")]
+        return [_public_recipe(r, full) for r in rows]
+
+    def relevant_recipes(self, user: str, text: str, limit: int = MAX_INJECT_RECIPES) -> list[dict]:
+        """Recipes to list in the prompt: all of them when there are few, else the ones whose name, goal or tags
+        share words with the request."""
+        rows = self.recipes(user, full=False)
+        want = stems(text)
+        scored = [(len(want & stems(f"{r['name']} {r['goal']} {r['tags']} {r['applies_to']}")), r) for r in rows]
+        if len(rows) > limit:
+            scored = [x for x in scored if x[0]]
+        scored.sort(key=lambda x: (-x[0], -x[1]["uses"], x[1]["name"]))
+        return [r for _, r in scored[:limit]]
+
+    def delete_recipe(self, rid: int, user: str) -> dict:
+        r = self.recipe(rid, user)
+        if r is None:
+            raise KeyError("recipe not found")
+        self._write(lambda c: c.execute("DELETE FROM recipes WHERE id=?", (rid,)))
+        return r
+
+    # ── documents ──────────────────────────────────────────────────────────
+    def save_document(self, name: str, content: str, *, kind: str = "", entity: str = "", description: str = "",
+                      private_to: str = "", source: str = "chat", chat: str = "", author: str = "",
+                      did: Optional[int] = None, user: str = "") -> dict:
+        """Add a document or replace the content of an existing one (same id, or same name in the same visibility)."""
+        name = _clean(name, 120)
+        content = str(content or "").replace("\r\n", "\n")
+        if not name or not content.strip():
+            return {"action": "skipped", "reason": "a document needs a name and a content"}
+        if len(content.encode()) > MAX_DOC_BYTES:
+            return {"action": "skipped", "reason": f"larger than {MAX_DOC_BYTES // 1024} KB"}
+        problem = document_problem(content)
+        if problem:
+            return {"action": "skipped", "reason": problem}
+        kind = kind if kind in DOC_KINDS else ("certificate" if "-----BEGIN CERTIFICATE" in content else "other")
+        description = _clean(description, 400)
+        key = slug(name)
+        scope, owner = ("private", private_to) if private_to else ("shared", "")
+
+        def fn(c: sqlite3.Connection) -> dict:
+            now = time.time()
+            eid = self._entity(c, entity) if _clean(entity, 120) else None
+            if did is not None:
+                old = c.execute("SELECT * FROM documents WHERE id=? AND (scope='shared' OR owner=?)",
+                                (did, user or private_to or "\0")).fetchone()
+                if old is None:
+                    raise KeyError("document not found")
+            else:
+                old = c.execute("SELECT * FROM documents WHERE key=? AND scope=? AND owner=?", (key, scope, owner)).fetchone()
+            if old is None:
+                cur = c.execute("INSERT INTO documents(key, name, kind, entity_id, description, content, scope, owner, "
+                                "source, chat, author, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                (key, name, kind, eid, description, content, scope, owner, source, chat, author, now, now))
+                return {"id": cur.lastrowid, "action": "added"}
+            if source == "extract" and old["source"] != "extract":
+                return {"id": old["id"], "action": "skipped", "reason": "written by a person or during a chat"}
+            if (old["content"] == content and old["name"] == name and old["kind"] == kind
+                    and (eid is None or old["entity_id"] == eid) and old["description"] == (description or old["description"])):
+                return {"id": old["id"], "action": "unchanged"}
+            if did is not None and c.execute("SELECT 1 FROM documents WHERE key=? AND scope=? AND owner=? AND id<>?",
+                                             (key, old["scope"], old["owner"], old["id"])).fetchone():
+                raise ValueError(f"another document is already called {name!r}")
+            c.execute("UPDATE documents SET key=?, name=?, kind=?, entity_id=?, description=?, content=?, source=?, "
+                      "author=?, updated=? WHERE id=?",
+                      (key, name, kind, eid if eid is not None else (None if entity == "" and did is not None else old["entity_id"]),
+                       description or old["description"], content, source, author or old["author"], now, old["id"]))
+            return {"id": old["id"], "action": "updated"}
+        return self._write(fn)
+
+    def has_document_content(self, content: str) -> bool:
+        return bool(self.q("SELECT 1 FROM documents WHERE content=? LIMIT 1", [content]))
+
+    def set_document_private(self, did: int, user: str, private: bool) -> None:
+        def fn(c: sqlite3.Connection) -> None:
+            r = c.execute("SELECT * FROM documents WHERE id=? AND (scope='shared' OR owner=?)", (did, user or "\0")).fetchone()
+            if r is None:
+                raise KeyError("document not found")
+            scope, owner = ("private", user) if private else ("shared", "")
+            if c.execute("SELECT 1 FROM documents WHERE key=? AND scope=? AND owner=? AND id<>?",
+                         (r["key"], scope, owner, did)).fetchone():
+                raise ValueError("a document with the same name already exists there")
+            c.execute("UPDATE documents SET scope=?, owner=?, updated=? WHERE id=?", (scope, owner, time.time(), did))
+        self._write(fn)
+
+    def document(self, did: int, user: str) -> Optional[dict]:
+        rows = self.q("SELECT d.*, e.name AS entity FROM documents d LEFT JOIN entities e ON e.id=d.entity_id "
+                      "WHERE d.id=? AND (d.scope='shared' OR d.owner=?)", [did, user or "\0"])
+        return _public_document(rows[0], full=True) if rows else None
+
+    def find_document(self, user: str, name: str) -> Optional[dict]:
+        rows = self.q("SELECT id FROM documents WHERE key=? AND (scope='shared' OR owner=?) ORDER BY scope='private' DESC",
+                      [slug(name), user or "\0"])
+        return self.document(rows[0]["id"], user) if rows else None
+
+    def documents(self, user: str, q: str = "") -> list[dict]:
+        rows = self.q("SELECT d.*, e.name AS entity FROM documents d LEFT JOIN entities e ON e.id=d.entity_id "
+                      "WHERE (d.scope='shared' OR d.owner=?) ORDER BY d.name", [user or "\0"])
+        if q.strip():
+            want = q.strip().lower()
+            rows = [r for r in rows if want in f"{r['name']} {r['description']} {r['entity'] or ''} {r['kind']}".lower()
+                    or stems(q) & stems(f"{r['name']} {r['description']} {r['entity'] or ''}")]
+        return [_public_document(r) for r in rows]
+
+    def relevant_documents(self, user: str, text: str, entity_ids: Iterable[int] = (),
+                           limit: int = MAX_INJECT_DOCUMENTS) -> list[dict]:
+        """Documents to list in the prompt: those of the entities the request is about, and those whose name or
+        description shares words with it (all of them when there are few)."""
+        docs = self.documents(user)
+        ids, want = set(entity_ids), stems(text)
+        scored = [((3 if d["entity_id"] in ids else 0) + len(want & stems(f"{d['name']} {d['description']} {d['entity'] or ''}")), d)
+                  for d in docs]
+        if len(docs) > limit:
+            scored = [x for x in scored if x[0]]
+        scored.sort(key=lambda x: (-x[0], x[1]["name"]))
+        return [d for _, d in scored[:limit]]
+
+    def delete_document(self, did: int, user: str) -> dict:
+        d = self.document(did, user)
+        if d is None:
+            raise KeyError("document not found")
+        self._write(lambda c: c.execute("DELETE FROM documents WHERE id=?", (did,)))
+        return d
 
     # ── scan bookkeeping ───────────────────────────────────────────────────
     def scanned(self, chat: str) -> int:
-        r = self.q("SELECT msgs FROM scans WHERE chat=?", [chat])
-        return r[0]["msgs"] if r else 0
+        """Messages of `chat` already read by the current extractor (0 when an older version read them)."""
+        r = self.q("SELECT msgs, version FROM scans WHERE chat=?", [chat])
+        return r[0]["msgs"] if r and r[0]["version"] >= EXTRACTOR_VERSION else 0
 
     def mark_scanned(self, chat: str, msgs: int, facts: int = 0, error: str = "") -> None:
         def fn(c: sqlite3.Connection) -> None:
@@ -434,9 +717,10 @@ class Memory:
                           "ON CONFLICT(chat) DO UPDATE SET at=excluded.at, error=excluded.error",
                           (chat, time.time(), error[:500]))
             else:
-                c.execute("INSERT INTO scans(chat, msgs, at, facts, error) VALUES (?,?,?,?,'') "
+                c.execute("INSERT INTO scans(chat, msgs, at, facts, error, version) VALUES (?,?,?,?,'',?) "
                           "ON CONFLICT(chat) DO UPDATE SET msgs=excluded.msgs, at=excluded.at, "
-                          "facts=scans.facts+excluded.facts, error=''", (chat, msgs, time.time(), facts))
+                          "facts=scans.facts+excluded.facts, error='', version=excluded.version",
+                          (chat, msgs, time.time(), facts, EXTRACTOR_VERSION))
         self._write(fn)
 
     def forget_scans(self) -> None:
@@ -456,7 +740,17 @@ class Memory:
         return {"format": EXPORT_FORMAT, "version": 1, "exported": time.time(), "entities": ents,
                 "facts": [{"entity": r["entity"], "target": r["target"], "private": r["scope"] == "private",
                            **{k: r[k] for k in cols}} for r in facts],
-                "scans": [dict(r) for r in self.q("SELECT chat, msgs, at, facts FROM scans WHERE error=''")]}
+                "scans": [dict(r) for r in self.q("SELECT chat, msgs, at, facts, version FROM scans WHERE error=''")],
+                "recipes": [{**{k: r[k] for k in ("name", "goal", "applies_to", "steps", "verify", "tags", "source",
+                                                  "author", "version", "uses", "created", "updated")},
+                             "params": json.loads(r["params"] or "[]"), "private": r["scope"] == "private"}
+                            for r in self.q("SELECT * FROM recipes WHERE scope='shared' OR owner=? ORDER BY key", [user or "\0"])],
+                "documents": [{**{k: r[k] for k in ("name", "kind", "description", "content", "source", "author",
+                                                    "created", "updated")},
+                               "entity": r["entity"], "private": r["scope"] == "private"}
+                              for r in self.q("SELECT d.*, e.name AS entity FROM documents d LEFT JOIN entities e "
+                                              "ON e.id=d.entity_id WHERE d.scope='shared' OR d.owner=? ORDER BY d.key",
+                                              [user or "\0"])]}
 
     def import_(self, data: dict, user: str) -> dict:
         """Merge an export. Entities are matched by name or alias; a fact already present (same entity, attribute and
@@ -508,14 +802,36 @@ class Memory:
                 out["facts"] += 1
             for sc in scans:   # chats moved along with the memory need not be read again
                 if isinstance(sc, dict) and str(sc.get("chat", "")).strip():
-                    c.execute("INSERT INTO scans(chat, msgs, at, facts, error) VALUES (?,?,?,?,'') "
-                              "ON CONFLICT(chat) DO UPDATE SET msgs=max(scans.msgs, excluded.msgs)",
+                    c.execute("INSERT INTO scans(chat, msgs, at, facts, error, version) VALUES (?,?,?,?,'',?) "
+                              "ON CONFLICT(chat) DO UPDATE SET msgs=max(scans.msgs, excluded.msgs), "
+                              "version=max(scans.version, excluded.version)",
                               (str(sc["chat"])[:100], int(_num(sc.get("msgs"), 0)), _num(sc.get("at"), now),
-                               int(_num(sc.get("facts"), 0))))
+                               int(_num(sc.get("facts"), 0)), int(_num(sc.get("version"), 1))))
                     out["scans"] += 1
             out["entities"] = c.execute("SELECT COUNT(*) FROM entities").fetchone()[0] - before
 
         self._write(fn)
+        for r in data.get("recipes") or []:   # recipes and documents: through the normal checks (secrets...)
+            if not isinstance(r, dict):
+                continue
+            res = self.save_recipe(str(r.get("name", "")), str(r.get("steps", "")), goal=str(r.get("goal", "")),
+                                   applies_to=str(r.get("applies_to", "")), params=r.get("params"),
+                                   verify=str(r.get("verify", "")), tags=str(r.get("tags", "")),
+                                   private_to=user if r.get("private") else "", source=str(r.get("source") or "import")[:20],
+                                   author=str(r.get("author") or "")[:100])
+            k = {"added": "recipes", "updated": "recipes"}.get(res["action"], "unchanged" if res["action"] == "unchanged" else "skipped")
+            out[k] = out.get(k, 0) + 1
+        for d in data.get("documents") or []:
+            if not isinstance(d, dict):
+                continue
+            res = self.save_document(str(d.get("name", "")), str(d.get("content", "")), kind=str(d.get("kind", "")),
+                                     entity=str(d.get("entity") or ""), description=str(d.get("description", "")),
+                                     private_to=user if d.get("private") else "", source=str(d.get("source") or "import")[:20],
+                                     author=str(d.get("author") or "")[:100])
+            k = {"added": "documents", "updated": "documents"}.get(res["action"], "unchanged" if res["action"] == "unchanged" else "skipped")
+            out[k] = out.get(k, 0) + 1
+        out.setdefault("recipes", 0)
+        out.setdefault("documents", 0)
         return out
 
 
@@ -528,7 +844,46 @@ def _public_fact(r: sqlite3.Row) -> dict:
             "seen": r["seen"]}
 
 
-def prompt_section(facts: list[dict]) -> str:
+def _params(params: Any) -> list[dict]:
+    """Recipe parameters as [{name, description, example}] from a list of dicts, a list of names or 'a: desc' lines."""
+    if isinstance(params, str):
+        params = [p for p in re.split(r"[\n;]+", params) if p.strip()]
+    out = []
+    for p in params or []:
+        if isinstance(p, str):
+            name, _, desc = p.partition(":")
+            p = {"name": name, "description": desc}
+        if not isinstance(p, dict):
+            continue
+        name = re.sub(r"[^A-Za-z0-9_]+", "_", _clean(p.get("name", ""), 60).strip("{} ")).strip("_")
+        if name:
+            out.append({"name": name, "description": _clean(p.get("description", ""), 200),
+                        "example": _clean(p.get("example", ""), 200)})
+    return out[:30]
+
+
+def _public_recipe(r: sqlite3.Row, full: bool = True) -> dict:
+    d = {"id": r["id"], "name": r["name"], "goal": r["goal"], "applies_to": r["applies_to"],
+         "params": json.loads(r["params"] or "[]"), "tags": r["tags"], "private": r["scope"] == "private",
+         "source": r["source"], "author": r["author"], "version": r["version"], "uses": r["uses"],
+         "last_used": r["last_used"], "updated": r["updated"]}
+    if full:
+        d.update(steps=r["steps"], verify=r["verify"], previous=r["previous"], chat=r["chat"])
+    return d
+
+
+def _public_document(r: sqlite3.Row, full: bool = False) -> dict:
+    keys = r.keys()
+    d = {"id": r["id"], "name": r["name"], "kind": r["kind"], "entity_id": r["entity_id"],
+         "entity": r["entity"] if "entity" in keys else None, "description": r["description"],
+         "size": len(r["content"].encode()), "private": r["scope"] == "private", "source": r["source"],
+         "author": r["author"], "updated": r["updated"]}
+    if full:
+        d["content"] = r["content"]
+    return d
+
+
+def prompt_section(facts: list[dict], recipes: Optional[list[dict]] = None, documents: Optional[list[dict]] = None) -> str:
     """The `## Memory` block of the system prompt."""
     lines = ["## Memory",
              "Facts learned in earlier conversations (shared by the team). They can be outdated: rely on them to "
@@ -546,6 +901,32 @@ def prompt_section(facts: list[dict]) -> str:
         lines.append(f"  - [#{f['id']}] {f['attribute']} = {f['value']}"
                      + (f" — {f['statement']}" if f["statement"] and f["value"] not in f["statement"] else "")
                      + (" (private)" if f["private"] else ""))
+    lines += ["", "## Recipes",
+              "Reusable procedures the team built before. If the request matches one, get it with recipe_find (by id) "
+              "and follow it on the new target: fill its {{parameters}} from the request and the memory (ask the user "
+              "for missing ones), run and verify each step, and adapt it to what you find (OS, paths, versions). If you "
+              "had to deviate or fix it, save the improved version with recipe_save (same name). After completing a "
+              "multi-step configuration that is likely to be repeated elsewhere (proxy, CA trust, repositories, mounts, "
+              "agents, services...), or when the user asks, save it as a recipe: generic, with {{parameters}} instead "
+              "of host-specific values, exact commands and files, and how to verify. Never put secrets in a recipe."]
+    if recipes:
+        for r in recipes:
+            params = ", ".join(p["name"] for p in r.get("params") or [])
+            lines.append(f"- [R#{r['id']}] {r['name']}" + (f" — {r['goal']}" if r["goal"] else "")
+                         + (f" (for: {r['applies_to']})" if r["applies_to"] else "")
+                         + (f" · params: {params}" if params else "") + (f" · used {r['uses']}×" if r["uses"] else ""))
+    else:
+        lines.append("(no recipe matches this request)")
+    lines += ["", "## Documents",
+              "Reference texts kept by the team (public certificates, configuration files, scripts). Get the content "
+              "with document_get when you need it (e.g. to install a CA certificate on a host). Save new ones with "
+              "document_save; private keys and credentials are never stored."]
+    if documents:
+        for d in documents:
+            lines.append(f"- [D#{d['id']}] {d['name']} ({d['kind']}{', of ' + d['entity'] if d.get('entity') else ''}, "
+                         f"{d['size']} bytes)" + (f" — {d['description']}" if d["description"] else ""))
+    else:
+        lines.append("(no document for this request)")
     return "\n".join(lines)
 
 
@@ -579,7 +960,61 @@ TOOLS = [
         "description": "Delete a fact from the memory by its id, when it is wrong or no longer true.",
         "parameters": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}}},
 ]
+TOOLS += [
+    {"type": "function", "function": {
+        "name": "recipe_find",
+        "description": "Get a saved recipe (reusable configuration procedure) with its steps by id, or search recipes "
+                       "by words (returns names and ids).",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "integer", "description": "Recipe id (the number after R#) to get its full steps."},
+            "query": {"type": "string", "description": "Words to search when the id is not known."}}}}},
+    {"type": "function", "function": {
+        "name": "recipe_save",
+        "description": "Save a reusable procedure (a recipe), or a new version of an existing one with the same name. "
+                       "Write it so it can be applied to another server: {{parameters}} for host-specific values, "
+                       "ordered steps with exact commands and file contents, checks. No secrets.",
+        "parameters": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "Short imperative name, e.g. 'Configure system proxy (Debian/Ubuntu)'."},
+            "goal": {"type": "string", "description": "What it achieves, one sentence."},
+            "applies_to": {"type": "string", "description": "Where it applies: OS/version, kind of host, prerequisites."},
+            "params": {"type": "array", "items": {"type": "object", "properties": {
+                "name": {"type": "string"}, "description": {"type": "string"}, "example": {"type": "string"}},
+                "required": ["name"]}, "description": "The {{parameters}} used in the steps."},
+            "steps": {"type": "string", "description": "Markdown numbered steps with the exact commands/files "
+                                                      "(code blocks), using {{parameters}}."},
+            "verify": {"type": "string", "description": "How to check that it worked."},
+            "tags": {"type": "string", "description": "Comma-separated keywords (proxy, apt, docker...)."},
+            "private": {"type": "boolean", "description": "Visible only to the current user."}},
+            "required": ["name", "goal", "steps"]}}},
+    {"type": "function", "function": {
+        "name": "document_get",
+        "description": "Get the content of a saved document (public certificate, configuration file, script) by id or name.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "integer", "description": "Document id (the number after D#)."},
+            "name": {"type": "string"}}}}},
+    {"type": "function", "function": {
+        "name": "document_save",
+        "description": "Keep a reference document: a public certificate (e.g. the CA of a proxy, to trust it on other "
+                       "hosts), a configuration file or a script. Same name replaces the content. Private keys and "
+                       "credentials are refused.",
+        "parameters": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "File-like name, e.g. corp-proxy-ca.crt"},
+            "kind": {"type": "string", "enum": list(DOC_KINDS)},
+            "content": {"type": "string", "description": "The full text (PEM, config...)."},
+            "entity": {"type": "string", "description": "Entity it belongs to (e.g. the proxy, the host)."},
+            "description": {"type": "string", "description": "What it is and where it is used."},
+            "private": {"type": "boolean"}},
+            "required": ["name", "content", "description"]}}},
+]
+TOOLS.append({"type": "function", "function": {
+    "name": "memory_rescan",
+    "description": "Read the saved conversations again to rebuild the memory (facts, recipes, documents) in the "
+                   "background. Only when the user asks for it. all=false reads only what was not read yet; all=true "
+                   "reads every chat from the start (slow, one model call per chat or more).",
+    "parameters": {"type": "object", "properties": {"all": {"type": "boolean"}}}}})
 TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
+# Set by the server: queue the chats for the extractor (all=True: from the start). Returns how many were queued.
+RESCAN: Optional[Callable[[bool], int]] = None
 
 
 def call_tool(mem: Memory, name: str, args: dict, user: str, chat: str) -> str:
@@ -596,6 +1031,33 @@ def call_tool(mem: Memory, name: str, args: dict, user: str, chat: str) -> str:
         if name == "memory_forget":
             f = mem.delete_fact(int(args.get("id")), user)
             return json.dumps({"deleted": f["id"], "fact": f["statement"]}, ensure_ascii=False)
+        if name == "memory_rescan":
+            if RESCAN is None:
+                return json.dumps({"error": "the memory extraction is not available"})
+            n = RESCAN(bool(args.get("all")))
+            return json.dumps({"queued": n, "note": "the chats are read in the background; progress on the Memory page"})
+        if name == "recipe_find":
+            if args.get("id") not in (None, ""):
+                r = mem.recipe(int(args["id"]), user, used=True)
+                return json.dumps(r if r else {"error": "recipe not found"}, ensure_ascii=False)
+            found = mem.recipes(user, str(args.get("query", "")), full=False)
+            return json.dumps({"recipes": [{k: r[k] for k in ("id", "name", "goal", "applies_to", "uses")}
+                                           for r in found[:20]]}, ensure_ascii=False)
+        if name == "recipe_save":
+            r = mem.save_recipe(str(args.get("name", "")), str(args.get("steps", "")), goal=str(args.get("goal", "")),
+                                applies_to=str(args.get("applies_to", "")), params=args.get("params"),
+                                verify=str(args.get("verify", "")), tags=str(args.get("tags", "")),
+                                private_to=user if args.get("private") else "", source="chat", chat=chat, author=user)
+            return json.dumps(r)
+        if name == "document_get":
+            d = (mem.document(int(args["id"]), user) if args.get("id") not in (None, "")
+                 else mem.find_document(user, str(args.get("name", ""))))
+            return json.dumps(d if d else {"error": "document not found"}, ensure_ascii=False)
+        if name == "document_save":
+            r = mem.save_document(str(args.get("name", "")), str(args.get("content", "")), kind=str(args.get("kind", "")),
+                                  entity=str(args.get("entity", "") or ""), description=str(args.get("description", "")),
+                                  private_to=user if args.get("private") else "", source="chat", chat=chat, author=user)
+            return json.dumps(r)
     except (KeyError, ValueError, TypeError) as exc:
         return json.dumps({"error": str(exc).strip("'")})
     return json.dumps({"error": f"unknown memory tool {name}"})
@@ -630,9 +1092,23 @@ related "pve02"). Use "infrastructure" only for facts that apply to the whole en
 - confidence: 0.5-1.0.
 - If nothing is worth remembering, return an empty list.
 
+RECIPES: also return a recipe when (and only when) the conversation shows a configuration or setup procedure \
+that was COMPLETED and VERIFIED by tool output, and that someone would repeat on another server (configure a \
+proxy, trust a CA certificate, add a repository, mount a share, install an agent, set up a service...). Write it \
+generic: replace host-specific values (hostnames, IPs, URLs, paths that vary) with {{{{parameters}}}}; numbered \
+markdown steps with the exact commands and file contents that worked (skip the failed attempts); how to verify. \
+Never include secrets. Most conversations contain no recipe: then return an empty list.
+
+DOCUMENTS: return a document only for a reference text that appears IN FULL in the conversation and is worth \
+reusing (a configuration file that was written and works, a script): copy its content EXACTLY. Certificates are \
+collected automatically: do not return them. Never a file with secrets. Usually: an empty list.
+
 Answer with JSON only, no prose: {{"facts": [{{"subject": "...", "kind": "host|vm|container|service|network|\
 storage|cluster|site|infrastructure|user|other", "attribute": "...", "value": "...", "statement": "one sentence", \
-"related": "", "related_kind": "", "multi_valued": false, "confidence": 0.9}}]}}
+"related": "", "related_kind": "", "multi_valued": false, "confidence": 0.9}}], "recipes": [{{"name": "Configure \
+X on Y", "goal": "...", "applies_to": "OS / kind of host", "params": [{{"name": "proxy_url", "description": "...", \
+"example": "..."}}], "steps": "1. ...", "verify": "...", "tags": "proxy, apt"}}], "documents": [{{"name": \
+"95proxy", "kind": "config|script|note", "entity": "...", "description": "what it is, where it goes", "content": "..."}}]}}
 
 Conversation:
 {transcript}"""
@@ -672,23 +1148,79 @@ def chunks(blocks: list[str], size: int) -> list[str]:
     return out
 
 
-RETRY_PROMPT = ('That was not valid JSON. Answer again with ONLY the JSON object {"facts": [...]} as described '
-                '(use {"facts": []} if there is nothing to remember): no prose, no code fence.')
+RETRY_PROMPT = ('That was not valid JSON. Answer again with ONLY the JSON object {"facts": [...], "recipes": [...], '
+                '"documents": [...]} as described (use {"facts": [], "recipes": [], "documents": []} if there is nothing '
+                'to remember): no prose, no code fence.')
 
 
-def parse_facts(text: str) -> list[dict]:
-    """The list of facts in a model answer (JSON, possibly wrapped in prose or a code fence)."""
+def parse_extraction(text: str) -> tuple[list[dict], list[dict], list[dict]]:
+    """The facts, recipes and documents in a model answer (JSON, possibly wrapped in prose or a code fence)."""
     text = (text or "").strip()
-    text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
+    text = re.sub(r"^```(?:json)?\s*$|^```\s*$", "", text, flags=re.M).strip()
     for cand in (text, text[text.find("{"): text.rfind("}") + 1], text[text.find("["): text.rfind("]") + 1]):
         try:
             data = json.loads(cand)
         except (ValueError, TypeError):
             continue
         facts = data.get("facts") if isinstance(data, dict) else data
+        recipes = data.get("recipes") if isinstance(data, dict) else []
+        docs = data.get("documents") if isinstance(data, dict) else []
         if isinstance(facts, list):
-            return [f for f in facts if isinstance(f, dict)]
+            return ([f for f in facts if isinstance(f, dict)],
+                    [r for r in recipes if isinstance(r, dict)] if isinstance(recipes, list) else [],
+                    [d for d in docs if isinstance(d, dict)] if isinstance(docs, list) else [])
     raise ValueError("the model did not answer with JSON")
+
+
+def parse_facts(text: str) -> list[dict]:
+    return parse_extraction(text)[0]
+
+
+_CERT_BLOCK = re.compile(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----")
+_ATTACHED = re.compile(r'\[Attached file "([^"]+)"')
+_CERT_PATH = re.compile(r"[\w./-]+\.(?:crt|pem|cer|ca-bundle)\b")
+
+
+def certificates_in(history: list[dict]) -> list[tuple[str, str, str]]:
+    """PEM certificates that appear in a chat (attached files, files read with a tool, pasted text), as
+    (name, pem, where). Certificates of the same file stay together (a chain or a bundle). Copied as they are:
+    a model never retypes a certificate."""
+    paths: dict[str, str] = {}   # tool_call_id -> certificate path named in the arguments
+    for m in history:
+        for tc in m.get("tool_calls") or []:
+            hit = _CERT_PATH.search(str((tc.get("function") or {}).get("arguments", "")))
+            if hit:
+                paths[tc.get("id", "")] = hit.group(0)
+    out: dict[str, tuple[list[str], str]] = {}
+    for m in history:
+        content = m.get("content")
+        if not isinstance(content, str) or "-----BEGIN CERTIFICATE-----" not in content:
+            continue
+        role = m.get("role")
+        for block in re.split(r'(?=\[Attached file ")', content) if role == "user" else [content]:
+            certs = [re.sub(r"[ \t]+\n", "\n", c.strip()) for c in _CERT_BLOCK.findall(block)]
+            if not certs:
+                continue
+            att = _ATTACHED.match(block)
+            if att:
+                name, where = att.group(1), "attached to the chat"
+            elif role == "tool" and paths.get(m.get("tool_call_id", "")):
+                p = paths[m["tool_call_id"]]
+                name, where = Path(p).name, f"read from {p}"
+            else:
+                name = ""
+                where = "pasted in the chat" if role == "user" else "in a tool result"
+            if not name:   # unnamed: one document per certificate, named after its content
+                for c in certs:
+                    out.setdefault(f"certificate-{hashlib.sha256(c.encode()).hexdigest()[:8]}.pem", ([], where))[0].append(c)
+                continue
+            bucket = out.setdefault(name, ([], where))[0]
+            bucket.extend(c for c in certs if c not in bucket)
+    return [(name, "\n".join(certs) + "\n", where) for name, (certs, where) in out.items()]
+
+
+def _flat(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
 
 
 class Learner:
@@ -769,7 +1301,14 @@ class Learner:
         blocks = transcript(history[start:])
         llm, model = self.client()
         owner = d.get("owner", "")
-        n = 0
+        n = n_rec = n_doc = 0
+        for name, pem, where in certificates_in(history[start:]):
+            if self.mem.has_document_content(pem):
+                continue
+            r = self.mem.save_document(name, pem, kind="certificate", description=f"Certificate {where}",
+                                       source="extract", chat=chat, author=owner)
+            if r["action"] in ("added", "updated"):
+                n_doc += 1
         parts = chunks(blocks, max(2000, self.chunk_chars()))
         for i, part in enumerate(parts, 1):
             while self.busy():
@@ -783,14 +1322,35 @@ class Learner:
                 self.log(f"memory: chat {chat} part {i}/{len(parts)} read in {time.monotonic() - t0:.0f}s")
             text = (resp.choices[0].message.content if resp.choices else "") or ""
             try:
-                facts = parse_facts(text)
+                facts, recipes, docs = parse_extraction(text)
             except ValueError:   # small models sometimes answer in prose: ask once more for the JSON only
                 self.log(f"memory: chat {chat} part {i}/{len(parts)} not JSON, asking again")
                 messages += [{"role": "assistant", "content": text[-4000:]},
                              {"role": "user", "content": RETRY_PROMPT}]
                 resp = llm.chat.completions.create(model=model, messages=messages,
                                                    temperature=0, timeout=self.timeout(), **self.extra())
-                facts = parse_facts((resp.choices[0].message.content if resp.choices else "") or "")
+                facts, recipes, docs = parse_extraction((resp.choices[0].message.content if resp.choices else "") or "")
+            flat_part = _flat(part)
+            for dc in docs:   # only what is really in the chat: a model must not invent a file
+                content = str(dc.get("content") or "")
+                if len(content.strip()) < 20 or _flat(content) not in flat_part or "-----BEGIN" in content:
+                    continue
+                r = self.mem.save_document(str(dc.get("name", "")), content, kind=str(dc.get("kind", "")),
+                                           entity=str(dc.get("entity", "") or ""),
+                                           description=str(dc.get("description", "")), source="extract",
+                                           chat=chat, author=owner)
+                if r["action"] in ("added", "updated"):
+                    n_doc += 1
+            for rc in recipes:
+                steps = rc.get("steps")
+                if isinstance(steps, list):
+                    steps = "\n".join(f"{k}. {x}" for k, x in enumerate(steps, 1))
+                r = self.mem.save_recipe(str(rc.get("name", "")), str(steps or ""), goal=str(rc.get("goal", "")),
+                                         applies_to=str(rc.get("applies_to", "")), params=rc.get("params"),
+                                         verify=str(rc.get("verify", "")), tags=str(rc.get("tags", "")),
+                                         source="extract", chat=chat, author=owner)
+                if r["action"] in ("added", "updated"):
+                    n_rec += 1
             for f in facts:
                 r = self.mem.save(str(f.get("subject", "")), str(f.get("attribute", "")), str(f.get("value", "")),
                                   statement=str(f.get("statement", "")), kind=str(f.get("kind", "")),
@@ -802,7 +1362,8 @@ class Learner:
         self.mem.mark_scanned(chat, len(history), facts=n)
         with self.mu:
             self.added += n
-        self.log(f"memory: chat {chat} → {n} facts added or updated")
+        self.log(f"memory: chat {chat} → {n} facts" + (f", {n_rec} recipes" if n_rec else "")
+                 + (f", {n_doc} documents" if n_doc else "") + " added or updated")
         return n
 
 

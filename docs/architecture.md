@@ -13,6 +13,8 @@ Browser (Angular)  --HTTP/SSE-->  server.py (FastAPI)  ---->  mcp_agent.py (rout
 | --- | --- |
 | `server.py` | FastAPI application: chat endpoint (Server-Sent Events), provider/model selection, configuration API, chat history on disk, serves the built frontend. |
 | `mcp_agent.py` | The agent core, usable on its own as a CLI: provider clients, the MCP stdio client, the tool registry, the router, the system prompt. |
+| `memory.py` | The long-term [memory](memory.md): facts and entities (graph), recipes, documents, the background extractor and the memory tools of the chat model. |
+| `attachments.py` | Files and images attached to a message: text extraction (text, PDF, Word) and image reading with a vision model. |
 | `config_store.py` | Reads and writes `.env` in place, preserving comments and order. |
 | `frontend/` | The Angular single-page app (chat and configuration). |
 | `VERSION` | The release version, the single source of truth. |
@@ -21,7 +23,8 @@ Browser (Angular)  --HTTP/SSE-->  server.py (FastAPI)  ---->  mcp_agent.py (rout
 
 1. The browser POSTs the message to `/api/chat`. The server takes the **turn lock** (one request at a time) and opens an SSE stream.
 2. The **router** decides which MCP domains are needed. It asks the LLM, using your last messages and the domains of recent tool calls as context, and falls back to a keyword heuristic.
-3. Only the tools of those domains are given to the model, together with a system prompt that lists the available SSH servers.
+3. Only the tools of those domains are given to the model, together with a system prompt that lists the available SSH servers and the relevant part of the [memory](memory.md): facts about the hosts named in the request, the recipes and documents that match it, and the memory tools.
+   Attached files are read first: their text (and what a vision model sees in the images) is added to the message.
 4. The model answers. Text is **streamed** to the browser token by token. If the model calls tools, each call is executed on the MCP server and its result is added to the conversation; then the model is called again.
 5. This repeats until the model answers without calling tools, or the **round limit** is reached.
 6. The final answer and a summary (time, tokens) are sent, and the chat is saved to disk.
@@ -32,6 +35,8 @@ Slow model calls and tool calls run in helper threads, so **Stop** can abandon t
 
 `ToolRegistry` keeps, per domain, the running MCP client, its tools in OpenAI format and a routing table. Its dictionaries are **copy-on-write**: they are replaced, never modified, so the status endpoint and the agent loop always read a consistent snapshot while an MCP is being restarted. If a tool name exists in both MCPs, the second one is prefixed with its domain (`linux__name`). If an MCP process dies, the registry restarts it on the next call.
 
+The memory tools (`memory_search`, `memory_save`, `memory_forget`, `memory_rescan`, `recipe_find`, `recipe_save`, `document_get`, `document_save`) are not MCP tools: the server answers them itself, from `data/memory.db`.
+
 Every exposed tool gets an extra required argument, `purpose`: one sentence in which the model says what the call is for. The registry strips it before the call reaches the MCP server; the UI shows it as the title of the step.
 
 ## Streaming events
@@ -40,10 +45,11 @@ Every exposed tool gets an extra required argument, `purpose`: one sentence in w
 
 | Event | Payload | Saved in history |
 | --- | --- | --- |
-| `user` | `{text}` | yes |
+| `user` | `{text, files?}`: `files` are the attachments `{id, name, mime, size, kind}` | yes |
+| `attachment` | `{id, name, kind, sec, chars?, model?, truncated?, error?}`: one attached file read | yes |
 | `route` | `{domains}` | yes |
 | `token` | `{text}`: a piece of the answer | no (transient) |
-| `memory` | `{facts}`: facts from the memory added to the prompt | yes |
+| `memory` | `{facts, available, items, recipes, documents}`: the facts given to the model (and how many were relevant), the recipes and documents offered | yes |
 | `tool_call` | `{id, name, args, purpose}`: `purpose` is what the call is for (see below) | yes |
 | `tool_result` | `{id, name, sec, result, error}` | yes |
 | `llm` | `{sec, prompt, completion}`: token usage of one model call | no (transient) |
@@ -84,6 +90,8 @@ All routes are under `/api`. Write requests need a matching `Origin` (see [Rever
 | `POST /memory/facts`, `PUT`/`DELETE /memory/facts/{id}` | Add, edit (also `private`), delete a fact |
 | `PUT`/`DELETE /memory/entities/{id}` | Rename an entity, change kind or aliases, delete it with its facts |
 | `POST /memory/rescan` | Read the history again: `{all: false}` the new messages, `{all: true}` everything |
+| `GET`/`POST /memory/recipes`, `PUT`/`DELETE /memory/recipes/{id}` | [Recipes](memory.md#recipes): list (filter `q`), add, edit (also `private`), delete |
+| `GET`/`POST /memory/documents`, `GET`/`PUT`/`DELETE /memory/documents/{id}` | [Documents](memory.md#documents): list, content (`?download=1` as a file), add, edit, delete |
 | `GET /memory/export`, `POST /memory/import` | Download the memory as JSON (shared facts, the caller's private ones, entities, chats read); merge such a file |
 
 Chat requests of different users run concurrently (one per chat). A configuration change needs the agent idle: it is refused with `409` while any request runs, and new requests are refused while it is applied.
@@ -92,7 +100,8 @@ Chat requests of different users run concurrently (one per chat). A configuratio
 
 - `.env`: configuration (edited in place; a backup of the previous version is written to the data directory).
 - `data/chats/<id>.json`: one file per chat with its owner, events and LLM history.
-- `data/memory.db` (SQLite): the [memory](memory.md) (entities, facts, which chats have been read).
+- `data/memory.db` (SQLite): the [memory](memory.md) (entities, facts, recipes, documents, which chats have been read and by which extractor version).
+- `data/uploads/<chat>/`: the files attached to the messages of a chat (deleted with the chat).
 - `data/infrachat.db` (SQLite): login sessions (token hashes) and the append-only [audit trail](audit.md).
 - The user accounts are not stored by InfraChat: they are in the LDAP directory (`lldap-data` volume for the bundled lldap).
 

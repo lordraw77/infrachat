@@ -5,8 +5,12 @@ InfraChat remembers what it learns about your infrastructure: IP addresses, DNS 
 ## How it learns
 
 - **From the history.** At start-up, and every time an answer ends, a model reads the conversations (or the part of them not read yet) and extracts the durable facts. Transient state (load, free memory or disk space, running processes), log content and guesses are left out. Different spellings of an attribute are stored under one name (`ip_address` → `ip`, `vm_id` → `vmid`…), and if the model does not answer in JSON it is asked once more before the chat is marked as failed. The first start after an upgrade reads the whole existing history in the background.
-- **During the chat.** The model has a `memory_save` tool: when it discovers a fact or you correct one ("the proxy is now proxy2.lan:3128"), it records it at once. `memory_search` looks up facts that were not put in the prompt, `memory_forget` deletes a wrong one.
+- **During the chat.** The model has a `memory_save` tool: when it discovers a fact or you correct one ("the proxy is now proxy2.lan:3128"), it records it at once. `memory_search` looks up facts that were not put in the prompt, `memory_forget` deletes a wrong one. It also writes [recipes](#recipes) (`recipe_save`) and keeps [documents](#documents) (`document_save`).
 - **By hand**, from the **🧠 Memory** page.
+
+**Reading the history again.** At every start InfraChat queues the chats with messages not read yet. When a new version teaches the extractor something new (1.11.0: recipes and documents), the chats read by the older version are read again from the start, once: facts already known are kept, the new recipes and documents are added. On the Memory page **Read new messages** does the same at any moment and **Re-read all history** reads every chat from the start; you can also ask in the chat (*"rileggi tutte le chat per aggiornare la memoria"*: the model calls `memory_rescan`).
+
+**Certificates and documents from the history.** PEM certificates that appear in a chat (an attached `.crt`, a file read with a tool, a pasted certificate) are kept as documents exactly as they are, named after their file. The extractor can also propose a configuration file or a script, accepted only if its text appears as it is in the conversation, so a model cannot invent one.
 
 ## How it is used
 
@@ -14,13 +18,28 @@ For each request, InfraChat adds to the system prompt the general facts (the ent
 
 How much is given is set in *Configuration › General*: at most 60 facts and 6000 characters by default (`INFRACHAT_MEMORY_FACTS`, `INFRACHAT_MEMORY_CHARS`). When more facts are relevant, the general ones and the entities named in the request come first; raise the limits for a large infrastructure and a model with a big context, keep them low with small local models.
 
-In the chat, the line **🧠 N facts from memory** under your question opens to show exactly which facts were given to the model for that request.
+In the chat, the line **🧠 N facts · recipes · documents from memory** under your question opens to show exactly which facts were given to the model for that request, and which recipes and documents were offered.
 
 ## Entities, facts and the graph
 
 An **entity** is anything facts are about: a host, a VM, a container, a service, a network, a storage, a cluster, a site. A **fact** is `entity · attribute = value` with a one-sentence statement, for example `docker-01 · http_proxy = http://proxy.lan:3128`. When the value is another entity (`vm-105 · node = pve2`) the fact is also an edge of the **graph** shown on the Memory page.
 
 A single-valued attribute (`ip`, `os`, `dns_servers`) has one value: a new value replaces the old one, which stays visible as *was …*. Multi-valued attributes (`services`, `ports`) keep one fact per value.
+
+## Recipes
+
+A **recipe** is a procedure that can be repeated on another server: *Configure system proxy (Debian/Ubuntu)*, *Trust the proxy CA*, *Mount the backup share*. It has a name, what it achieves, where it applies (OS, kind of host), its **parameters** (`{{proxy_url}}`, `{{no_proxy}}`…), numbered **steps** with the exact commands and files, and how to **verify** the result.
+
+- **Written while you work.** After doing a multi-step configuration with you that is likely to be repeated, or when you ask (*"save this as a recipe"*), the model saves it with `recipe_save`: host-specific values become parameters, failed attempts are left out.
+- **Learned from the history.** The background extraction also writes a recipe when a conversation shows a configuration that was completed and verified.
+- **Reused.** The recipes that match a request (by their name, goal and tags, in Italian or English) are listed to the model. When you ask *"configure the proxy on docker3"*, the model gets the recipe with `recipe_find`, fills the parameters from your request and the memory (asking you for the missing ones), runs and checks each step and adapts it to what it finds.
+- **Improved.** If it had to deviate (another OS version, a different path), it saves the new version under the same name; the previous steps stay visible on the Memory page. A recipe written or edited by a person, or by the model during a chat, is never replaced by the background extraction.
+
+Recipes never contain secrets: a password or a token is refused, use a parameter.
+
+## Documents
+
+**Documents** are reference texts the model can use: the **public certificate** of a proxy's CA (to trust it on a new host), a reference configuration file, a script. Each one can belong to an entity (`corp-proxy-ca.crt` of `corp-proxy`): the documents of the entities a request is about are listed to the model, which reads the content with `document_get` (for example to write the CA to `/usr/local/share/ca-certificates/` on the new host). They are saved by the model (`document_save`) or on the Memory page (also from a file), up to 256 KB each. **Private keys and credentials are refused.**
 
 ## Sharing and privacy
 
@@ -32,6 +51,7 @@ Facts are **shared** by all users. Anyone can mark a fact **🔒 private**: from
 
 - Status: facts and entities, how many chats have been read, the extraction queue, the model in use and the last error. **Read new messages** queues the chats with unread messages; **Re-read all history** reads every chat again from the start (facts are kept and refreshed).
 - **Facts**: search, filter by kind and visibility, add a fact, edit or delete a fact, rename an entity, add aliases (other names the entity is known by, used to recognise it in requests), delete an entity with its facts.
+- **Recipes** and **Documents**: search, read, write or edit, make private, delete; documents can be created from a file and downloaded.
 - **Graph**: the entities and their relations. Each group of linked entities is drawn on its own and the groups are packed side by side. Zoom with the mouse wheel or **＋/－**, drag to move, **⤢ fit** shows everything again; **find an entity** centres the view on it. **Only linked entities** (on by default) hides the entities without relations, which are most of them in a large memory. Click an entity to see its facts.
 - **⬇ Export** downloads the memory as a JSON file: every shared fact, your private facts, the entities with their aliases and which chats have already been read. **⬆ Import** merges such a file into the memory: entities are matched by name or alias, facts already known are left as they are, private facts become private to the user who imports, secrets are refused as usual. Use it to move the memory to another installation (move the chats too, and they are not read again) or to keep a copy. To move *everything*, including the private facts of every user, copy `memory.db` from the data volume instead.
 

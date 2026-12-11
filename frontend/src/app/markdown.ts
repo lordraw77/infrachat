@@ -38,11 +38,13 @@ export function md(src: string): string {
     const h = l.match(/^(#{1,4})\s+(.*)/);
     if (h) { out.push(`<p><strong>${inline(h[2])}</strong></p>`); i++; continue; }
     if (isLi(l)) {
-      const ord = /^\s*\d+\./.test(l);
+      const num = /^\s*(\d+)\./.exec(l);
       const it: string[] = [];
       while (i < lines.length && isLi(lines[i])) it.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ''));
-      const t = ord ? 'ol' : 'ul';
-      out.push(`<${t}>` + it.map(x => '<li>' + inline(x) + '</li>').join('') + `</${t}>`);
+      const t = num ? 'ol' : 'ul';
+      // keep the numbering of steps separated by code blocks (1. … ``` … ``` 2. …)
+      const start = num && +num[1] > 1 ? ` start="${+num[1]}"` : '';
+      out.push(`<${t}${start}>` + it.map(x => '<li>' + inline(x) + '</li>').join('') + `</${t}>`);
       continue;
     }
     if (!l.trim()) { i++; continue; }

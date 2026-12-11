@@ -130,6 +130,14 @@
                 }
               }
             </table>
+            @if (i.recipes?.length) {
+              <div class="meta">recipes offered:</div>
+              <ul class="memlist">@for (r of i.recipes; track r.id) { <li><span class="mono">R#{{ r.id }}</span> {{ r.name }}@if (r.goal) { <span class="meta"> — {{ r.goal }}</span> }</li> }</ul>
+            }
+            @if (i.documents?.length) {
+              <div class="meta">documents offered:</div>
+              <ul class="memlist">@for (d of i.documents; track d.id) { <li><span class="mono">D#{{ d.id }} {{ d.name }}</span> <span class="meta">({{ d.kind }})</span></li> }</ul>
+            }
             <button type="button" class="mini" (click)="view.set('memory')">open the Memory page</button>
           </details>
         }

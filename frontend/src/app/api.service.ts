@@ -74,6 +74,16 @@ export interface MemGraph {
 export interface MemStatus {
   enabled: boolean; provider: string; model: string; chats: number; entities: number; facts: number; scanned: number;
   errors: number; queued: number; current: string; processed: number; facts_learned: number; last_error: string;
+  recipes: number; documents: number;
+}
+export interface MemRecipe {
+  id: number; name: string; goal: string; applies_to: string; params: { name: string; description: string; example: string }[];
+  tags: string; private: boolean; source: string; author: string; version: number; uses: number; last_used: number | null;
+  updated: number; steps: string; verify: string; previous: string; chat: string;
+}
+export interface MemDocument {
+  id: number; name: string; kind: string; entity_id: number | null; entity: string | null; description: string; size: number;
+  private: boolean; source: string; author: string; updated: number; content?: string;
 }
 export interface MemFactInput {
   subject: string; kind: string; attribute: string; value: string; statement: string; related: string;
@@ -87,6 +97,7 @@ export interface ChatFile { id: string; name: string; mime: string; size: number
 export interface Upload { name: string; type: string; data: string; size: number; preview?: string }
 
 /** A memory fact given to the model for a request (shown under the question). */
+export interface MemRef { id: number; name: string; goal?: string; kind?: string }
 export interface MemUsed { id: number; entity: string; attribute: string; value: string; private: boolean; source: string }
 
 export type ChatEvent =
@@ -99,7 +110,7 @@ export type ChatEvent =
   | { ev: 'tool_result'; data: { id: string; name: string; sec: number; result: string; error: boolean } }
   | { ev: 'llm'; data: { sec: number; prompt: number | null; completion: number | null } }
   | { ev: 'token'; data: { text: string } }
-  | { ev: 'memory'; data: { facts: number; available?: number; items?: MemUsed[] } }
+  | { ev: 'memory'; data: { facts: number; available?: number; items?: MemUsed[]; recipes?: MemRef[]; documents?: MemRef[] } }
   | { ev: 'answer'; data: { text: string } }
   | { ev: 'done'; data: { sec: number; in: number; out: number } }
   | { ev: 'error'; data: { message: string } };
@@ -174,9 +185,18 @@ export class ApiService {
   deleteFact = (id: number) => this.send<{ ok: boolean }>('DELETE', '/api/memory/facts/' + id);
   editEntity = (id: number, e: { name?: string; kind?: string; aliases?: string }) =>
     this.send<{ ok: boolean }>('PUT', '/api/memory/entities/' + id, e);
-  memoryImport = (text: string) => this.json<{ entities: number; facts: number; unchanged: number; skipped: number; scans: number }>(
+  memoryImport = (text: string) => this.json<{ entities: number; facts: number; unchanged: number; skipped: number; scans: number; recipes: number; documents: number }>(
     '/api/memory/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text });
   models = (provider: string) => this.json<{ provider: string; models: string[] }>('/api/models?' + new URLSearchParams({ provider }).toString());
+  recipes = (q = '') => this.json<{ recipes: MemRecipe[] }>('/api/memory/recipes?' + new URLSearchParams({ q }).toString());
+  addRecipe = (r: object) => this.send<{ recipe: MemRecipe }>('POST', '/api/memory/recipes', r);
+  editRecipe = (id: number, r: object) => this.send<{ recipe: MemRecipe }>('PUT', '/api/memory/recipes/' + id, r);
+  deleteRecipe = (id: number) => this.send<{ ok: boolean }>('DELETE', '/api/memory/recipes/' + id);
+  documents = (q = '') => this.json<{ documents: MemDocument[]; kinds: string[] }>('/api/memory/documents?' + new URLSearchParams({ q }).toString());
+  document = (id: number) => this.json<{ document: MemDocument }>('/api/memory/documents/' + id);
+  addDocument = (d: object) => this.send<{ document: MemDocument }>('POST', '/api/memory/documents', d);
+  editDocument = (id: number, d: object) => this.send<{ document: MemDocument }>('PUT', '/api/memory/documents/' + id, d);
+  deleteDocument = (id: number) => this.send<{ ok: boolean }>('DELETE', '/api/memory/documents/' + id);
   deleteEntity = (id: number) => this.send<{ ok: boolean }>('DELETE', '/api/memory/entities/' + id);
 
   config = () => this.json<Config>('/api/config');

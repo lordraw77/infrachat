@@ -125,6 +125,8 @@ If you build the image yourself from a clone of the repository: `git pull && doc
 
 **Upgrading to 1.10.0:** to attach images, the model that reads them must see images. With Ollama install one, for example `ollama pull qwen3-vl:4b`, and *Configuration › Models › Images* picks it automatically. Text, PDF and Word attachments need nothing.
 
+**Upgrading to 1.11.0:** the extractor now also finds recipes and documents, so at the first start every chat is read again once in the background (like the first start of 1.9.0). With a local model on CPU this takes a while; choose a faster memory model in *Configuration › Models* if needed.
+
 ## Next steps
 
 Take the tour in the [User guide](user-guide.md).

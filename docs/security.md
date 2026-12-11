@@ -22,6 +22,7 @@ InfraChat can **run commands on your servers and manage your Proxmox cluster**. 
 - **Origin check.** State-changing requests must come from the same origin as the page (CSRF and DNS-rebinding protection). See [Reverse proxy](reverse-proxy.md).
 - **Security headers**: a strict Content-Security-Policy, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and no framing.
 - **Secrets are write-only in the GUI**: they are never sent back to the browser.
+- **Memory**: facts and recipes that look like credentials are refused, documents with private keys or passwords are refused, and the chats are masked before the extractor reads them.
 - **Attachments** are checked by their content (images must really be PNG/JPEG/GIF/WebP), limited in number and size, stored per chat and served only to the chat's owner; files other than images are always downloaded, never displayed by the browser.
 - **Tool-call limit** per request, so a looping model cannot run forever.
 - **Input validation** on the configuration API (image names, ports, origins, provider names).

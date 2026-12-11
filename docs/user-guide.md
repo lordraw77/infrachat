@@ -40,6 +40,15 @@ Click **📎** next to the message box, **paste** a screenshot with Ctrl+V, or *
 
 A line under your message says how each file was read (*🖼 error.png read by qwen3-vl:4b in 14s*, *📄 nginx.conf: 1,240 characters*) or why it could not be. The files stay with the chat: images are shown in the conversation, other files can be downloaded again; deleting the chat deletes them.
 
+## Recipes: do it again on another server
+
+When you configure something with InfraChat (a proxy, the trust of a CA, a repository, a mount), it can write a **recipe**: the procedure in general form, with parameters such as `{{proxy_url}}`, the exact commands and how to check the result. It does it on its own when the work is likely to be repeated, or when you ask:
+
+- *Save what we just did as a recipe.*
+- *Configure the proxy on docker3 like on docker2.*: it finds the recipe, fills the parameters (asks you for the missing ones) and follows it, adapting it to the new server; if it has to change something, it saves the improved version.
+
+Recipes, and **documents** such as the CA certificate of the proxy, are on the **🧠 Memory** page, where you can read, correct and write them. Under your question the line **🧠 … from memory** says which facts, recipes and documents were offered to the model. See [Memory](memory.md#recipes).
+
 ## Watching it work
 
 ![Streaming an answer](assets/screenshots/chat-streaming.png)
@@ -79,6 +88,7 @@ Each person signs in with their own account and has their own chats; several peo
 - Start with read-only questions to see how the model behaves.
 - Ask for **confirmation of destructive actions** in your wording ("show me what you would delete first"). The model is told to ask before destructive operations, but this is an instruction, not a hard guard.
 - Prefer a **least-privilege** Proxmox token and SSH users. See [Security](security.md).
+- Let it **save recipes** for configurations you will repeat, and correct them on the Memory page: the next server will be faster and done the same way.
 - Small local models can mis-handle tool calls. If answers look wrong, try a larger model or turn streaming off (see [Troubleshooting](troubleshooting.md)).
 
 ## Copy a conversation as markdown
