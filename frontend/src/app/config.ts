@@ -35,8 +35,14 @@ export class ConfigPage {
   private editDialog = viewChild<ElementRef<HTMLDialogElement>>('editDialog');
   serverSort = signal<'none' | 'asc' | 'desc'>('none');
   sortLabel = computed(() => ({ none: '⇅ sort', asc: '↓ A→Z', desc: '↑ Z→A' })[this.serverSort()]);
+  serverQuery = signal('');
   servers = computed(() => {
-    const list = this.cfg()?.servers ?? [];
+    // search: every word must appear in the label, host, user, tags or VMID (case-insensitive)
+    const words = this.serverQuery().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = (this.cfg()?.servers ?? []).filter(s => {
+      const hay = `${s.label} ${s.host} ${s.user} ${s.tags} ${s.vmid ? 'vmid ' + s.vmid : ''}`.toLowerCase();
+      return words.every(w => hay.includes(w));
+    });
     const d = this.serverSort();
     if (d === 'none') return list;
     const k = d === 'asc' ? 1 : -1;

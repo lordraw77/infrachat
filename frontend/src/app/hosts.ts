@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, inject, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService, HostCall, HostInfo } from './api.service';
 
@@ -14,59 +14,78 @@ import { ApiService, HostCall, HostInfo } from './api.service';
         <button type="button" (click)="close.emit()">← Back to chat</button>
       </div>
       <div class="meta">What was done on each server through InfraChat: every command and tool call, when, by whom and
-        from which chat. Built from the audit trail. "Changes" are the calls that modify something (installs, edits,
-        restarts…), detected from the command. You can also ask in the chat: <i>"cosa è stato cambiato su vmpyprod01?"</i></div>
+        from which chat (from the audit trail). <b>Changes</b> are the calls that modify something (installs, edits,
+        restarts…), recognised from the command. You can also ask in the chat: <i>"cosa è stato cambiato su vmpyprod01?"</i></div>
       @if (error()) { <div class="note bad">{{ error() }}</div> }
 
       <div class="hostgrid">
-        <div class="card hostlist">
-          <input [(ngModel)]="find" placeholder="filter hosts…" aria-label="Filter hosts">
-          @for (h of filtered(); track h.name) {
-            <button type="button" class="hostbtn" [class.active]="h.name === host()" (click)="pick(h.name)">
-              <b>{{ h.name }}</b>
-              <span class="meta">{{ h.calls ? h.calls + ' calls · ' + h.changes + ' changes · ' + ago(h.last) : 'no calls yet' }}</span>
-            </button>
-          } @empty { <div class="meta">{{ loaded() ? 'no hosts' : 'loading…' }}</div> }
-        </div>
+        <aside class="card hostlist">
+          <input class="hostfind" [(ngModel)]="find" placeholder="filter hosts…" aria-label="Filter hosts">
+          <div class="hostitems">
+            @for (h of filtered(); track h.name) {
+              <button type="button" class="hostbtn" [class.active]="h.name === host()" [class.idle]="!h.calls" (click)="pick(h.name)"
+                [title]="h.calls ? h.name : h.name + ': no calls recorded yet'">
+                <span class="hrow"><span class="hname">{{ h.name }}</span><span class="hago">{{ ago(h.last) }}</span></span>
+                @if (h.calls) {
+                  <span class="hrow hstats"><span class="badge">{{ h.calls }} call{{ h.calls === 1 ? '' : 's' }}</span>
+                    <span class="badge" [class.chg]="h.changes">{{ h.changes }} change{{ h.changes === 1 ? '' : 's' }}</span></span>
+                }
+              </button>
+            } @empty { <div class="meta">{{ loaded() ? 'no hosts match' : 'loading…' }}</div> }
+          </div>
+        </aside>
 
-        <div class="hostmain">
-          @if (host()) {
-            <div class="row">
-              <h2 style="margin:0">{{ host() }}</h2><span class="grow"></span>
-              <label class="check meta"><input type="checkbox" [(ngModel)]="changesOnly" (change)="load()"> only changes</label>
-              <select [(ngModel)]="days" (change)="load()" aria-label="Period">
-                <option value="">all time</option><option value="1">last 24 hours</option><option value="7">last 7 days</option>
-                <option value="30">last 30 days</option><option value="90">last 90 days</option></select>
+        <section class="hostmain">
+          @if (host(); as h) {
+            <div class="card hosthead">
+              <div class="hosttitle">
+                <span class="hname big">{{ h }}</span>
+                @if (info(); as i) { <span class="meta">{{ i.calls }} call{{ i.calls === 1 ? '' : 's' }} · {{ i.changes }} change{{ i.changes === 1 ? '' : 's' }}@if (i.last) { · last {{ ago(i.last) }} }</span> }
+              </div>
+              <div class="hostfilters">
+                <label class="check meta"><input type="checkbox" [(ngModel)]="changesOnly" (change)="load()"> only changes</label>
+                <select [(ngModel)]="days" (change)="load()" aria-label="Period">
+                  <option value="">all time</option><option value="1">last 24 hours</option><option value="7">last 7 days</option>
+                  <option value="30">last 30 days</option><option value="90">last 90 days</option></select>
+              </div>
             </div>
-            <div class="timeline">
-              @for (c of calls(); track c.id) {
-                <div class="ev" [class.open]="open() === c.id">
-                  <button type="button" class="evhead" (click)="open.set(open() === c.id ? 0 : c.id)">
-                    <span class="when mono">{{ when(c.ts) }}</span>
-                    <span class="who">{{ c.user || '—' }}</span>
-                    @if (c.change) { <span class="badge chg" title="changed something on the host">change</span> }
-                    <span class="act mono">{{ c.command || c.tool }}</span>
-                    <span class="tgt meta">{{ c.purpose }}</span>
-                    <span class="st st-{{ c.status }}">{{ c.status }}</span>
-                  </button>
-                  @if (open() === c.id) {
-                    <div class="evbody">
-                      <table class="kv">
-                        <tr><td>tool</td><td class="mono">{{ c.tool }}</td></tr>
-                        @if (c.command) { <tr><td>command</td><td><pre class="res mono">{{ c.command }}</pre></td></tr> }
-                        @if (argList(c).length) { <tr><td>arguments</td><td class="mono">{{ argList(c).join(' · ') }}</td></tr> }
-                        <tr><td>hosts</td><td>{{ c.hosts.join(', ') }}</td></tr>
-                        @if (c.chat) { <tr><td>chat</td><td><button type="button" class="mini" (click)="openChat.emit(c.chat)">open the chat</button></td></tr> }
-                      </table>
-                      @if (c.result) { <pre class="res mono">{{ c.result }}</pre> }
-                    </div>
-                  }
-                </div>
-              } @empty { <div class="meta">{{ busy() ? 'loading…' : changesOnly ? 'no changes recorded' : 'no calls recorded' }}</div> }
-            </div>
+
+            @for (d of byDay(); track d.label) {
+              <div class="hday">{{ d.label }}</div>
+              <div class="hcalls">
+                @for (c of d.items; track c.id) {
+                  <div class="hcall" [class.open]="open() === c.id" [class.fail]="c.status !== 'ok'">
+                    <button type="button" class="hhead" (click)="open.set(open() === c.id ? 0 : c.id)" [attr.aria-expanded]="open() === c.id">
+                      <span class="hline">
+                        <span class="mono hwhen">{{ time(c.ts) }}</span>
+                        <span class="hwho">{{ c.user || '—' }}</span>
+                        <span class="badge" [class.chg]="c.change">{{ c.change ? 'change' : 'check' }}</span>
+                        <span class="mono htool">{{ c.tool }}</span>
+                        <span class="grow"></span>
+                        <span class="st st-{{ c.status }}">{{ c.status }}</span>
+                      </span>
+                      @if (c.command) { <code class="hcmd">{{ c.command }}</code> }
+                      @if (c.purpose) { <span class="hwhy">{{ c.purpose }}</span> }
+                    </button>
+                    @if (open() === c.id) {
+                      <div class="hbody">
+                        @if (c.command) { <div class="meta">command</div><pre class="res mono">{{ c.command }}</pre> }
+                        <table class="kv">
+                          @if (argList(c).length) { <tr><td>arguments</td><td class="mono">{{ argList(c).join(' · ') }}</td></tr> }
+                          <tr><td>hosts</td><td>{{ c.hosts.join(', ') }}</td></tr>
+                          <tr><td>when</td><td>{{ full(c.ts) }}@if (c.duration_ms !== null) { · {{ (c.duration_ms / 1000).toFixed(1) }} s }</td></tr>
+                          @if (c.chat) { <tr><td>chat</td><td><button type="button" class="mini" (click)="openChat.emit(c.chat)">open the chat</button></td></tr> }
+                        </table>
+                        @if (c.result) { <div class="meta">result</div><pre class="res mono">{{ c.result }}</pre> }
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+            } @empty { <div class="meta">{{ busy() ? 'loading…' : changesOnly ? 'no changes recorded in this period' : 'no calls recorded in this period' }}</div> }
             @if (next()) { <button type="button" (click)="more()">Load older</button> }
           } @else { <div class="meta">choose a host</div> }
-        </div>
+        </section>
       </div>
     </div>`,
 })
@@ -84,6 +103,17 @@ export class HostsPage {
   busy = signal(false);
   error = signal('');
   find = '';
+  /** The calls grouped by day, newest first. */
+  byDay = computed(() => {
+    const out: { label: string; items: HostCall[] }[] = [];
+    for (const c of [...this.calls()].sort((a, b) => b.ts - a.ts)) {
+      const label = new Date(c.ts * 1000).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+      const last = out[out.length - 1];
+      if (last?.label === label) last.items.push(c); else out.push({ label, items: [c] });
+    }
+    return out;
+  });
+  info = computed(() => this.list().find(h => h.name === this.host()));
   changesOnly = true;
   days = '';
 
@@ -98,6 +128,7 @@ export class HostsPage {
     } catch (e) { this.error.set((e as Error).message); }
   }
 
+  /** Hosts matching the filter; those never touched go last (they are sorted by last use already). */
   filtered() { const q = this.find.trim().toLowerCase(); return this.list().filter(h => !q || h.name.toLowerCase().includes(q)); }
 
   pick(name: string) { this.host.set(name); this.load(); }
@@ -121,7 +152,8 @@ export class HostsPage {
   }
 
   argList(c: HostCall) { return Object.entries(c.args).filter(([k]) => k !== 'purpose').map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`); }
-  when(ts: number) { return new Date(ts * 1000).toLocaleString(undefined, { hour12: false, dateStyle: 'short', timeStyle: 'short' }); }
+  time(ts: number) { return new Date(ts * 1000).toLocaleTimeString(undefined, { hour12: false, hour: '2-digit', minute: '2-digit' }); }
+  full(ts: number) { return new Date(ts * 1000).toLocaleString(undefined, { hour12: false }); }
   ago(ts: number | null) {
     if (!ts) return '';
     const s = Date.now() / 1000 - ts;

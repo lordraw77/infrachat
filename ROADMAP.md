@@ -35,6 +35,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.12.2:** Hosts page redesigned; search in the SSH servers.
 - **1.12.1:** SSH servers are edited in a modal dialog.
 - **1.12.0:** long conversations trimmed to the model's context (P1), 🖥 Hosts page (what was done on each server), recipes run on several servers, incident reports from a chat; general facts by topic, why each memory item was given, 👎 wrong facts, Memory › Cleanup, possibly outdated facts, optional similarity model for recipes and documents.
 - **1.11.1:** the memory given to the model follows the host named in the newest message; only matching recipes and documents are offered.

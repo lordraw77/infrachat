@@ -196,7 +196,9 @@
     }
     @case ('ssh') {
     <div class="row">
-      <h2 class="grow">SSH servers ({{ c.servers.length }})</h2>
+      <h2 class="grow">SSH servers ({{ serverQuery() ? servers().length + ' of ' + c.servers.length : c.servers.length }})</h2>
+      <input type="search" class="srvfind" [ngModel]="serverQuery()" (ngModelChange)="serverQuery.set($event)"
+        placeholder="search name, host, user, tag, VMID…" aria-label="Search SSH servers">
       <button type="button" class="mini" (click)="cycleSort()" title="Sort by name">{{ sortLabel() }}</button>
     </div>
     @for (s of servers(); track s.index) {
@@ -212,6 +214,8 @@
         <button type="button" [disabled]="busy()" (click)="editServer(s.index)">Edit</button>
         <button type="button" [disabled]="busy()" (click)="removeServer(s.index, s.label)">Delete</button>
       </div>
+    } @empty {
+      <div class="meta">{{ serverQuery() ? 'no server matches "' + serverQuery() + '"' : 'no SSH servers yet: add one below' }}</div>
     }
     <div class="card">
       <div class="row"><strong>New server</strong></div>

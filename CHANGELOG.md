@@ -4,6 +4,14 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.12.2] - 2026-12-14
+
+### Changed
+- **🖥 Hosts page redesigned.** Each call is a compact block: time, user, *change* / *check*, tool and status on one line, the command on one line (cut with "…", whole when opened), the purpose below; calls are grouped by day, failed ones marked in red; the opened call shows the full command, arguments, hosts, time and duration, and the result. The host list shows the last use and the counts as badges, hosts never touched are dimmed and listed last; the page uses the full width.
+
+### Added
+- *Configuration › SSH servers*: **search** by name, host, user, tag or VMID (every word must match; the title shows *N of M*).
+
 ## [1.12.1] - 2026-12-14
 
 ### Changed
