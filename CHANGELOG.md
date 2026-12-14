@@ -4,6 +4,12 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.13.1] - 2026-12-14
+
+### Changed
+- The search boxes of the 🖥 Hosts page and of *Configuration › SSH servers* have a **✕** to clear them (Esc clears them too), in every browser.
+- The plan / auto / ask selector next to *Send* is a quiet segmented control: text only, the active mode in its own colour (blue, green, amber) with an underline and a light tint instead of a solid block, the same height as *Send*; readable colours in the light theme too.
+
 ## [1.13.0] - 2026-12-14
 
 ### Added

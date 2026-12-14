@@ -246,7 +246,7 @@
     <div class="modes" role="radiogroup" aria-label="Mode of the request">
       @for (m of modes; track m.id) {
         <button type="button" role="radio" class="mode m-{{ m.id }}" [class.on]="mode() === m.id" [attr.aria-checked]="mode() === m.id"
-          [disabled]="busy()" [title]="m.hint" (click)="setMode(m.id)">{{ m.icon }}<span class="lbl"> {{ m.label }}</span></button>
+          [disabled]="busy()" [title]="m.hint" (click)="setMode(m.id)">{{ m.label }}</button>
       }
     </div>
     @if (busy()) {

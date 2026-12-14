@@ -197,8 +197,11 @@
     @case ('ssh') {
     <div class="row">
       <h2 class="grow">SSH servers ({{ serverQuery() ? servers().length + ' of ' + c.servers.length : c.servers.length }})</h2>
-      <input type="search" class="srvfind" [ngModel]="serverQuery()" (ngModelChange)="serverQuery.set($event)"
-        placeholder="search name, host, user, tag, VMID…" aria-label="Search SSH servers">
+      <div class="findbox srvfind">
+        <input [ngModel]="serverQuery()" (ngModelChange)="serverQuery.set($event)" (keydown.escape)="serverQuery.set('')"
+          placeholder="search name, host, user, tag, VMID…" aria-label="Search SSH servers">
+        @if (serverQuery()) { <button type="button" class="findclear" (click)="serverQuery.set('')" title="Clear the search (Esc)" aria-label="Clear the search">✕</button> }
+      </div>
       <button type="button" class="mini" (click)="cycleSort()" title="Sort by name">{{ sortLabel() }}</button>
     </div>
     @for (s of servers(); track s.index) {

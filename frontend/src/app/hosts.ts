@@ -20,7 +20,11 @@ import { ApiService, HostCall, HostInfo } from './api.service';
 
       <div class="hostgrid">
         <aside class="card hostlist">
-          <input class="hostfind" [(ngModel)]="find" placeholder="filter hosts…" aria-label="Filter hosts">
+          <div class="findbox">
+            <input class="hostfind" [(ngModel)]="find" placeholder="filter hosts…" aria-label="Filter hosts"
+              (keydown.escape)="find = ''">
+            @if (find) { <button type="button" class="findclear" (click)="find = ''" title="Clear the filter (Esc)" aria-label="Clear the filter">✕</button> }
+          </div>
           <div class="hostitems">
             @for (h of filtered(); track h.name) {
               <button type="button" class="hostbtn" [class.active]="h.name === host()" [class.idle]="!h.calls" (click)="pick(h.name)"

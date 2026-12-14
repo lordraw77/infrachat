@@ -34,6 +34,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.13.1:** quieter plan / auto / ask selector; clear button in the search boxes.
 - **1.13.0:** chat modes plan / auto / ask, server-side approval of destructive actions (S1), browser notifications, per-user preferences.
 - **1.12.2:** Hosts page redesigned; search in the SSH servers.
 - **1.12.1:** SSH servers are edited in a modal dialog.

@@ -271,16 +271,22 @@ dialog.modal{border:1px solid var(--bd);border-radius:8px;background:var(--panel
   width:min(760px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow:auto;box-shadow:0 12px 40px rgba(0,0,0,.5)}
 dialog.modal::backdrop{background:rgba(0,0,0,.6);backdrop-filter:blur(2px)}
 dialog.modal h2{margin:0}dialog.modal form{display:flex;flex-direction:column;gap:10px}
-.srvfind{width:min(340px,100%);font:inherit;color:var(--fg);padding:6px 8px;background:var(--bg);border:1px solid var(--bd);border-radius:2px}
-/* chat modes */
-.modes{display:flex;border:1px solid var(--bd);border-radius:2px;align-self:stretch;flex:none}
-.modes .mode{border:0;border-radius:0;padding:4px 9px;font-size:12px;background:var(--bg);color:var(--mut)}
-.modes .mode+.mode{border-left:1px solid var(--bd)}
-.modes .mode.on{color:var(--acc-fg);background:var(--acc);font-weight:600}
-.modes .mode.m-plan.on{background:#2f6fd0;color:#fff}.modes .mode.m-ask.on{background:#d29922;color:#1b1300}
+/* chat modes: a quiet segmented control; the active mode takes its own colour, no solid fill */
+:root{--m-plan:#2a62c9;--m-ask:#9a6500}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--m-plan:#5b9bff;--m-ask:#e0a526}}
+:root[data-theme=dark]{--m-plan:#5b9bff;--m-ask:#e0a526}
+.modes{display:flex;align-items:stretch;gap:2px;padding:2px;border:1px solid var(--bd);border-radius:2px;
+  background:var(--bg);flex:none;align-self:flex-end;min-height:35.7px;box-sizing:border-box}
+.modes .mode{--mc:var(--acc);border:0;border-radius:2px;padding:4px 10px;font-size:12px;letter-spacing:.02em;background:none;
+  color:var(--mut);box-shadow:inset 0 -2px 0 transparent;transition:color .12s,background .12s,box-shadow .12s}
+.modes .mode:hover:not(:disabled):not(.on){color:var(--fg);background:color-mix(in srgb,var(--fg) 6%,transparent)}
+.modes .mode.m-plan{--mc:var(--m-plan)}.modes .mode.m-ask{--mc:var(--m-ask)}
+.modes .mode.on{color:var(--mc);font-weight:600;background:color-mix(in srgb,var(--mc) 13%,transparent);box-shadow:inset 0 -2px 0 var(--mc)}
+.modes .mode:disabled{cursor:default;opacity:.55}
+.modes .mode:focus-visible{outline:1px solid var(--mc);outline-offset:-1px}
 .modechip{display:inline-block;font-size:11px;padding:0 6px;margin-right:8px;border:1px solid var(--bd);border-radius:2px;vertical-align:1px}
-.modechip.m-plan{border-color:#2f6fd0;color:#2f6fd0}.modechip.m-ask{border-color:#d29922;color:#d29922}
-@media (max-width:640px){.modes .lbl{display:none}}
+.modechip.m-plan{border-color:var(--m-plan);color:var(--m-plan)}.modechip.m-ask{border-color:var(--m-ask);color:var(--m-ask)}
+@media (max-width:640px){.modes .mode{padding:4px 7px}}
 /* approval of an action */
 .approval{align-self:stretch;border:1px solid #d29922;border-left:4px solid #d29922;background:var(--panel);border-radius:2px;
   padding:10px 12px;display:flex;flex-direction:column;gap:6px;font-size:13px}
@@ -289,3 +295,10 @@ dialog.modal h2{margin:0}dialog.modal form{display:flex;flex-direction:column;ga
 .approval pre.res{margin:0;background:var(--code);padding:6px 10px;border-radius:2px;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}
 .approval button.danger{border-color:var(--err);color:var(--err)}
 .prefmode{flex-basis:100%}
+/* search boxes with a clear button */
+.findbox{position:relative;display:flex;align-items:center;min-width:0}
+.findbox input{width:100%;font:inherit;color:var(--fg);padding:6px 30px 6px 8px;background:var(--bg);border:1px solid var(--bd);border-radius:2px;box-sizing:border-box}
+.findbox .findclear{position:absolute;right:4px;top:50%;transform:translateY(-50%);border:0;background:none;color:var(--mut);
+  padding:3px 7px;font-size:16px;line-height:1;border-radius:2px}
+.findbox .findclear:hover{color:var(--fg);background:color-mix(in srgb,var(--fg) 10%,transparent)}
+.srvfind{width:min(340px,100%)}
