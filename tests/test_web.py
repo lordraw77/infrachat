@@ -113,6 +113,7 @@ def test_server_gives_the_tools_only_when_on(sv, agent, monkeypatch):
 
     sv.S.llm, sv.S.model, sv.S.available = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create))), "m", ["linux"]
     monkeypatch.setenv("INFRACHAT_SOFTWARE_VERSIONS", "1")
+    monkeypatch.setenv("INFRACHAT_WEB_SEARCH", "0")   # explicit: the local .env may turn it on
     monkeypatch.setattr(web, "versions", lambda p: {"product": p, "latest": "19.0"})
     events = []
     sv.run_turn_events("s-web", "ultima versione di postgresql?", lambda e, d: events.append((e, d)), mode="plan")
