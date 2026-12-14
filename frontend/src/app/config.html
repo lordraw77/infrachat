@@ -214,25 +214,50 @@
       </div>
     }
     <div class="card">
-      <div class="row"><strong>{{ editing() === null ? 'New server' : 'Edit server #' + editing() }}</strong></div>
+      <div class="row"><strong>New server</strong></div>
       <div class="grid">
         <label>Label<input [(ngModel)]="srv.label"></label>
         <label>Host<input [(ngModel)]="srv.host"></label>
         <label>Port<input [(ngModel)]="srv.port"></label>
         <label>User<input [(ngModel)]="srv.user"></label>
-        <label>Password<input type="password" autocomplete="new-password" [(ngModel)]="srv.password"
-          [placeholder]="editing() !== null ? '(unchanged if empty)' : ''"></label>
-        <label>Sudo password<input type="password" autocomplete="new-password" [(ngModel)]="srv.sudo_password"
-          [placeholder]="editing() !== null ? '(unchanged if empty)' : ''"></label>
+        <label>Password<input type="password" autocomplete="new-password" [(ngModel)]="srv.password"></label>
+        <label>Sudo password<input type="password" autocomplete="new-password" [(ngModel)]="srv.sudo_password"></label>
         <label>SSH key path<input [(ngModel)]="srv.key_path" placeholder="/root/.ssh/id_ed25519"></label>
         <label>VMID (Proxmox)<input [(ngModel)]="srv.vmid" placeholder="e.g. 105"></label>
         <label>Tags<input [(ngModel)]="srv.tags" placeholder="separated by , or ;  (e.g. prod;db)"></label>
       </div>
       <div class="row">
-        <button type="button" class="primary" [disabled]="busy()" (click)="saveServer()">{{ editing() === null ? 'Add' : 'Save' }}</button>
-        @if (editing() !== null) { <button type="button" (click)="cancelEdit()">Cancel</button> }
+        <button type="button" class="primary" [disabled]="busy()" (click)="addServer()">Add</button>
       </div>
     </div>
+
+    <!-- Edit: native modal dialog (blocks the page, keeps the focus inside, Esc closes it) -->
+    <dialog #editDialog class="modal" aria-labelledby="edit-title" (cancel)="onDialogCancel($event)">
+      <form method="dialog" (submit)="$event.preventDefault(); saveEdit()">
+        <div class="row">
+          <h2 id="edit-title" class="grow">Edit server #{{ editing() }}@if (ed.label) { — {{ ed.label }} }</h2>
+          <button type="button" class="mini" [disabled]="busy()" (click)="cancelEdit()" aria-label="Close">✕</button>
+        </div>
+        <div class="grid">
+          <label>Label<input name="label" [(ngModel)]="ed.label" autofocus></label>
+          <label>Host<input name="host" [(ngModel)]="ed.host"></label>
+          <label>Port<input name="port" [(ngModel)]="ed.port"></label>
+          <label>User<input name="user" [(ngModel)]="ed.user"></label>
+          <label>Password<input name="password" type="password" autocomplete="new-password" [(ngModel)]="ed.password" placeholder="(unchanged if empty)"></label>
+          <label>Sudo password<input name="sudo_password" type="password" autocomplete="new-password" [(ngModel)]="ed.sudo_password" placeholder="(unchanged if empty)"></label>
+          <label>SSH key path<input name="key_path" [(ngModel)]="ed.key_path" placeholder="/root/.ssh/id_ed25519"></label>
+          <label>VMID (Proxmox)<input name="vmid" [(ngModel)]="ed.vmid" placeholder="e.g. 105"></label>
+          <label>Tags<input name="tags" [(ngModel)]="ed.tags" placeholder="separated by , or ;  (e.g. prod;db)"></label>
+        </div>
+        @if (editMsg()) { <div class="note bad">{{ editMsg() }}</div> }
+        <p class="meta">Saving restarts the Linux MCP.</p>
+        <div class="row">
+          <span class="grow"></span>
+          <button type="button" [disabled]="busy()" (click)="cancelEdit()">Cancel</button>
+          <button type="submit" class="primary" [disabled]="busy()">{{ busy() ? 'Saving…' : 'Save' }}</button>
+        </div>
+      </form>
+    </dialog>
     <div class="card">
       <div class="grid">
         <label>Linux MCP image<input [(ngModel)]="linuxImage"></label>

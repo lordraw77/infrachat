@@ -235,3 +235,7 @@ a.btn.mini{padding:2px 8px;font-size:12px}
 .runform{margin:8px 0;display:flex;flex-direction:column;gap:6px}.runform label.meta{display:flex;flex-direction:column;gap:2px}.hostpick{flex-wrap:wrap;gap:4px 14px}
 .reportbox{margin:10px auto;max-width:980px;width:calc(100% - 32px);max-height:60vh;overflow:auto}
 .reportbody{font-size:13px;line-height:1.5}
+dialog.modal{border:1px solid var(--bd);border-radius:8px;background:var(--panel);color:var(--fg);padding:16px 18px;
+  width:min(760px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow:auto;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+dialog.modal::backdrop{background:rgba(0,0,0,.6);backdrop-filter:blur(2px)}
+dialog.modal h2{margin:0}dialog.modal form{display:flex;flex-direction:column;gap:10px}

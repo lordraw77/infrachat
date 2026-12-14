@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, output, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService, Config } from './api.service';
 
@@ -28,8 +28,11 @@ export class ConfigPage {
   newProv = { name: '', base_url: '', api_key: '', model: '' };
   pve = { host: '', port: '8006', user: '', password: '', verify_ssl: '', token_id: '', token_secret: '', image: '' };
   linuxImage = '';
-  srv = emptyServer();
+  srv = emptyServer();       // the "New server" form
+  ed = emptyServer();        // the server being edited, in the modal dialog
   editing = signal<number | null>(null);
+  editMsg = signal('');      // an error while saving, shown inside the dialog
+  private editDialog = viewChild<ElementRef<HTMLDialogElement>>('editDialog');
   serverSort = signal<'none' | 'asc' | 'desc'>('none');
   sortLabel = computed(() => ({ none: '⇅ sort', asc: '↓ A→Z', desc: '↑ Z→A' })[this.serverSort()]);
   servers = computed(() => {
@@ -229,25 +232,54 @@ export class ConfigPage {
 
   restart(name: string) { this.run(`MCP ${name} restarted`, () => this.api.cfg('POST', `/mcp/${name}/restart`)); }
 
+  /** Open the modal dialog to edit a server (passwords are never sent back: empty = unchanged). */
   editServer(i: number) {
     const s = this.cfg()!.servers.find(x => x.index === i)!;
-    this.srv = { label: s.label, host: s.host, port: s.port, user: s.user, password: '', sudo_password: '', key_path: s.key_path, vmid: s.vmid, tags: s.tags };
+    this.ed = { label: s.label, host: s.host, port: s.port, user: s.user, password: '', sudo_password: '', key_path: s.key_path, vmid: s.vmid, tags: s.tags };
+    this.editMsg.set('');
     this.editing.set(i);
+    this.editDialog()?.nativeElement.showModal();
   }
 
-  cancelEdit() { this.srv = emptyServer(); this.editing.set(null); }
+  /** Close the dialog without saving (Cancel, ✕, or Esc). Ignored while a save is running. */
+  cancelEdit() {
+    if (this.busy()) return;
+    const d = this.editDialog()?.nativeElement;
+    if (d?.open) d.close();
+    this.ed = emptyServer();
+    this.editing.set(null);
+    this.editMsg.set('');
+  }
 
-  async saveServer() {
+  /** Esc closes a modal dialog by itself: keep it open while saving, otherwise discard the edit. */
+  onDialogCancel(ev: Event) {
+    if (this.busy()) { ev.preventDefault(); return; }
+    this.cancelEdit();
+  }
+
+  async addServer() {
+    if (await this.run('Server added, Linux MCP restarted', () => this.api.cfg('POST', '/servers', this.srv))) this.srv = emptyServer();
+  }
+
+  async saveEdit() {
     const i = this.editing();
-    const ok = i === null
-      ? await this.run('Server added, Linux MCP restarted', () => this.api.cfg('POST', '/servers', this.srv))
-      : await this.run('Server updated, Linux MCP restarted', () => this.api.cfg('PUT', '/servers/' + i, this.srv));
-    if (ok) this.cancelEdit();
+    if (i === null) return;
+    this.busy.set(true);
+    this.editMsg.set('');
+    try {
+      this.apply(await this.api.cfg('PUT', '/servers/' + i, this.ed));
+      this.msg.set({ ok: true, text: 'Server updated, Linux MCP restarted' });
+      this.changed.emit();
+      this.busy.set(false);
+      this.cancelEdit();
+    } catch (e) {
+      this.editMsg.set((e as Error).message);   // stays open: the user can fix the values
+      this.busy.set(false);
+    }
   }
 
   async removeServer(i: number, label: string) {
     if (!confirm(`Delete server "${label}"?`)) return;
-    if (await this.run('Server deleted, Linux MCP restarted', () => this.api.cfg('DELETE', '/servers/' + i)))
-      this.cancelEdit();
+    await this.run('Server deleted, Linux MCP restarted', () => this.api.cfg('DELETE', '/servers/' + i));
   }
 }

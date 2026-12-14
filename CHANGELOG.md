@@ -4,6 +4,11 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.12.1] - 2026-12-14
+
+### Changed
+- *Configuration › SSH servers*: **Edit** opens the server in a modal dialog (the page behind is blocked, Esc or Cancel closes it without saving, a save error is shown in the dialog and keeps it open); the form below the list is only for adding a new server.
+
 ## [1.12.0] - 2026-12-11
 
 ### Added
