@@ -10,9 +10,10 @@ InfraChat keeps one **central, append-only history** of everything that happens:
 | --- | --- | --- |
 | `auth` | `login`, `logout`, `register` | user, address, browser; failed and blocked attempts with the reason |
 | `user` | `create`, `update`, `delete`, `password-change`, `password-reset`, `profile` | who did it to whom; sessions closed |
-| `chat` | `message`, `attachment`, `route`, `answer`, `turn`, `stopped`, `error`, `open`, `delete`, `stop`, `adopt-legacy`, `report` | the full text of your message and of the answer (up to 4000 characters), how the request was routed, total time and tokens |
+| `chat` | `message`, `attachment`, `route`, `answer`, `turn`, `stopped`, `error`, `open`, `delete`, `stop`, `adopt-legacy`, `report`, `approval.request`, `approval` | the full text of your message and of the answer (up to 4000 characters) and the mode of the request (`plan`, `auto`, `ask`), how the request was routed, total time and tokens; for an approval, the action waiting (tool, arguments, hosts, destructive or not) and the decision (`approve`, `approve_all`, `deny`) with who took it |
+| `prefs` | `change` | a user's preferences that changed (confirmation of destructive actions, notifications), old and new value |
 | `llm` | `completion` | provider, model, round, prompt/completion tokens, duration, number of tool calls |
-| `tool` | one entry per tool name | **arguments**, the **result** (up to 4000 characters), success or error, duration, the **hosts** it acted on (used by the 🖥 Hosts page) |
+| `tool` | one entry per tool name | **arguments**, the **result** (up to 4000 characters), success or error, duration, the **hosts** it acted on (used by the 🖥 Hosts page); status `blocked` when it was not run (plan mode, denied) |
 | `config` | `change`, `provider`, `model`, `mcp.restart`, `rejected` | every `.env` variable that changed, with old and new value |
 | `memory` | `fact.add`, `fact.edit`, `fact.delete`, `fact.move`, `fact.dispute`, `fact.confirm`, `entity.edit`, `entity.delete`, `recipe.add`, `recipe.edit`, `recipe.delete`, `document.add`, `document.edit`, `document.delete`, `rescan`, `export`, `import` | the fact (the value only for shared facts), the recipe or document name and id, counts for export/import |
 | `audit` | `export` | which filters were exported |

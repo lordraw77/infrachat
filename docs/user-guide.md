@@ -31,6 +31,22 @@ Type a request at the bottom and press **Enter** (Shift+Enter for a new line). E
 
 InfraChat first decides whether the request needs Proxmox, Linux or both, and gives the model only those tools. Short follow-ups such as *"now restart it"* work because the router also looks at your recent messages and the tools used just before.
 
+## Plan, auto and ask
+
+Next to **Send** you choose how the request runs:
+
+- **📋 plan**: analysis only. The model looks around with read-only commands (anything that would change a server is blocked and not run) and ends with a report: current state, the plan step by step with the exact commands per host, risks and rollback, how to verify. Nothing is changed. Then run the plan in auto or ask mode.
+- **⚡ auto**: the model does everything without asking. Destructive actions still stop for your approval if *Ask me to approve destructive actions* is on (the default).
+- **✋ ask**: every command or tool call stops and shows a card with what it would run and on which host: **✓ Approve**, **✗ Deny**, or **✓ Approve all for this request** (later calls run without asking, except destructive ones). A denied action is not run and the model is told not to try it again in another form.
+
+The mode you pick is remembered; the request shows it next to your message (📋 plan, ✋ ask). An approval card waits up to an hour; **⏹ Stop** ends the request at once. Calls that were not run (plan mode, denied) show **⛔ not run** and do not count as changes on the 🖥 Hosts page.
+
+**Destructive actions** are those that delete VMs, containers, disks, files or backups, roll back snapshots, stop or reboot machines and services, kill processes, remove packages or users, or change firewall and network settings. They are recognised from the tool and the command, and shown with a red **⚠ Destructive action** card.
+
+## Browser notifications
+
+When a request finishes, fails, is stopped or waits for your approval while you are on another tab, window or chat, the browser shows a notification; click it to open the chat. The browser asks for permission the first time you send a request. Turn it off, or test it, in *Configuration › My preferences*.
+
 ## Attaching files and images
 
 Click **📎** next to the message box, **paste** a screenshot with Ctrl+V, or **drop** files on the box. Up to 10 files per message, 20 MB each; the chips above the box show what will be sent (✕ removes one). You can send files without typing anything, but a question gives the model, and the image reader, something to look for.

@@ -909,14 +909,62 @@ _SAFETY = (
 )
 
 
-def build_system_prompt(domains: list[str]) -> str:
+# The destructive actions, as the user is told about them (the server recognises them in hosts.is_destructive).
+_DESTRUCTIVE = (
+    "- deleting VMs/containers, disks, data, databases or backups; snapshot rollback; formatting or "
+    "partitioning disks; removing storage, Ceph OSDs/pools or cluster nodes;\n"
+    "- node reboot/shutdown; restarting services that carry traffic; overwriting the existing config of a "
+    "running service;\n"
+    "- network or firewall changes that could cut off SSH/management access, and cluster-wide changes.\n")
+_HONESTY = (
+    "If an operation fails, report the real error output and what you tried; never claim success without "
+    "having verified it. If the task cannot be finished in this turn, stop at a consistent state and say "
+    "exactly what is done and what remains.")
+MODES = ("plan", "auto", "ask")
+_MODE = {
+    "plan": (
+        "## Mode: PLAN (analysis only)\n"
+        "The user wants an analysis and a plan, not changes. Investigate with read-only tools and commands only: "
+        "anything that would change a host is blocked by the server and not run. Then write a report:\n"
+        "1. current state and findings (with the evidence you collected);\n"
+        "2. the plan: numbered steps, per host, with the exact commands and files;\n"
+        "3. risks, what could be affected, and how to roll back;\n"
+        "4. how to verify the result.\n"
+        "Do not ask whether to proceed: the user will run the plan in AUTO or ASK mode.\n"
+        "Destructive actions to flag in the plan:\n" + _DESTRUCTIVE + _HONESTY),
+    "ask": (
+        "## Mode: ASK (every action approved by the user)\n"
+        "Every tool call is shown to the user, who approves or denies it before it runs. Do not ask for "
+        "confirmation in your text: call the tools when needed and say in their purpose what each one does. If a "
+        "call is denied, do not try it again in another form: propose an alternative or stop. Actions such as "
+        "these are destructive; make it clear in the purpose when a call is one of them:\n" + _DESTRUCTIVE + _HONESTY),
+    "auto_gate": (
+        "## Mode: AUTO (no confirmations, destructive actions approved by the user)\n"
+        "Carry out the request end to end without asking for confirmation in your text; ask only when information "
+        "you need is missing. When you call one of these destructive actions the server stops and asks the user "
+        "to approve it, so just call it (say in its purpose what it does); if it is denied, do not try it again in "
+        "another form:\n" + _DESTRUCTIVE + _HONESTY),
+    "auto": (
+        "## Mode: AUTO (no confirmations)\n"
+        "The user chose to run everything without confirmations: carry out the request end to end and do not ask "
+        "for confirmation; ask only when information you need is missing. Still, never do any of these destructive "
+        "actions unless the request calls for it:\n" + _DESTRUCTIVE + _HONESTY),
+}
+
+
+def build_system_prompt(domains: list[str], mode: Optional[str] = None, gate: bool = False) -> str:
+    """`mode`: plan / auto / ask (the chat), or None for the plain safety rules (the CLI). `gate`: in AUTO, the
+    server asks the user to approve destructive actions."""
     linux, proxmox = "linux" in domains, "proxmox" in domains
     parts = [_ROLE, _UNTRUSTED, _METHOD]
     if linux:
         parts += [_LINUX_PRACTICE, _PRODUCTION]
     if proxmox:
         parts.append(_PROXMOX + "\n" + (_PROXMOX_SHELL if linux else _PROXMOX_API_ONLY))
-    parts.append(_SAFETY)
+    if mode in MODES:
+        parts.append("## Safety and honesty\n" + _MODE["auto_gate" if mode == "auto" and gate else mode])
+    else:
+        parts.append(_SAFETY)
 
     env = ["## Environment"]
     if proxmox:

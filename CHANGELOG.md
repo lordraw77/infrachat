@@ -4,6 +4,14 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-14
+
+### Added
+- **Chat modes: plan, auto, ask** (next to *Send*, remembered per user). **Plan**: analysis with read-only commands only (calls that would change a host are blocked by the server and not run) and a final report with the plan per host, risks, rollback and verification. **Auto**: everything runs without asking. **Ask**: every infrastructure tool call stops on a card (what, where, the command) until the user clicks ✓ Approve, ✗ Deny or ✓ Approve all for this request. The system prompt follows the mode (no confirmations asked in the text). `POST /api/chat` takes `mode`; new events `approval`, `approval_result`; `POST /api/chats/{id}/approval`.
+- **Approval of destructive actions, enforced by the server** (roadmap S1): deleting VMs/containers/disks/files/backups, rollbacks, stopping or rebooting machines and services, killing processes, removing packages or users, firewall and network changes are recognised from the tool and the command and wait for the user's approval, in auto mode too, while *Ask me to approve destructive actions* is on (default; per user). Denied or blocked calls show *⛔ not run*, are audited with status `blocked` and are not counted on the Hosts page.
+- **Browser notification** when a request finishes, fails, is stopped or waits for an approval while the page is not in view (click to open the chat); per user, on by default.
+- **Configuration › My preferences** (per user, `GET/PUT /api/prefs`): mode of new requests, approval of destructive actions, browser notifications (permission status and a test). Audit actions `chat/approval.request`, `chat/approval`, `prefs/change`.
+
 ## [1.12.2] - 2026-12-14
 
 ### Changed

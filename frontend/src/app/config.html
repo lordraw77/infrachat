@@ -269,6 +269,48 @@
       </div>
     </div>
     }
+    @case ('prefs') {
+    <h2>My preferences</h2>
+    <p class="meta">These settings are yours only (saved with your account{{ c.auth.enabled ? '' : ': without authentication they are shared by everyone using this InfraChat' }}).</p>
+    @if (prefs(); as p) {
+      <div class="card">
+        <strong>Mode of new requests</strong>
+        <div class="row">
+          @for (m of [['plan', '📋 Plan', 'analysis only, read-only commands, ends with a report of what to do'],
+                      ['auto', '⚡ Auto', 'does everything without asking'],
+                      ['ask', '✋ Ask', 'every command or tool call waits for your approval']]; track m[0]) {
+            <label class="check prefmode"><input type="radio" name="defmode" [checked]="p.mode === m[0]" (change)="setDefaultMode($any(m[0]))">
+              <b>{{ m[1] }}</b>&nbsp;<span class="meta">— {{ m[2] }}</span></label>
+          }
+        </div>
+        <p class="meta">You can switch mode for each request next to the Send button; the last one used is remembered.</p>
+      </div>
+      <div class="card">
+        <label class="check"><input type="checkbox" [checked]="p.confirm_destructive"
+          (change)="savePref({ confirm_destructive: $any($event.target).checked }, $any($event.target).checked ? 'Destructive actions will ask for your approval' : 'Destructive actions will run without asking')">
+          <strong>Ask me to approve destructive actions</strong></label>
+        <p class="meta">In <b>auto</b> mode too, the request stops and waits for your ✓ Approve / ✗ Deny before deleting VMs,
+          containers, disks, files or backups, rolling back snapshots, stopping or rebooting machines and services,
+          killing processes, removing packages or users, and changing firewall or network settings. In <b>ask</b> mode
+          these are flagged ⚠ and are not covered by "approve all". Recommended: on.</p>
+      </div>
+      <div class="card">
+        <label class="check"><input type="checkbox" [checked]="p.notify"
+          (change)="savePref({ notify: $any($event.target).checked }, $any($event.target).checked ? 'Browser notifications on' : 'Browser notifications off')">
+          <strong>Browser notification when a request ends</strong></label>
+        <p class="meta">Shown when a request finishes, fails, is stopped or waits for your approval, if you are on another
+          tab, another window or another chat. Click it to open the chat.</p>
+        <div class="row">
+          <span class="meta">browser permission:
+            <b>{{ notifyPerm() === 'granted' ? 'allowed' : notifyPerm() === 'denied' ? 'blocked' : notifyPerm() === 'unsupported' ? 'not supported' : 'not asked yet' }}</b></span>
+          @if (notifyPerm() === 'default') { <button type="button" class="mini" (click)="allowNotifications()">Allow notifications</button> }
+          @if (notifyPerm() === 'granted') { <button type="button" class="mini" (click)="testNotification()">Send a test</button> }
+        </div>
+        @if (notifyPerm() === 'denied') { <p class="meta">The browser blocks notifications for this site: allow them from the 🔒 icon in the address bar.</p> }
+        @if (notifyPerm() === 'unsupported') { <p class="meta">This browser does not support notifications here (they also need HTTPS or localhost).</p> }
+      </div>
+    } @else { <div class="meta">loading…</div> }
+    }
     @case ('general') {
     <h2>General settings</h2>
     <div class="card form">

@@ -7,7 +7,6 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 | # | Item | Priority | Effort | Details |
 | --- | --- | --- | --- | --- |
-| S1 | Enforced approval for destructive tools | P1 | M | Today "ask for confirmation" is only an instruction in the system prompt, so a model can ignore it. Add a server-side gate: tools such as `vm_delete`, `node_reboot`, `node_shutdown`, `delete_path`, `rollback_snapshot`, `user_control` pause the turn and emit an `approval` event; the GUI shows Approve / Deny and the turn resumes. The tool list should be editable in Configuration. |
 | S2 | Credentials visible in the process list | P1 | S | `start_proxmox` / `start_linux` pass secrets as `docker run -e NAME=value`, so they show up in `ps` and in `docker inspect`. Write them to a temporary `--env-file` with mode `0600` (deleted right after the container starts) or pass names only and set the values in the child's environment. |
 | S8 | Authentication hardening | P2 | M | Add two-factor sign-in (TOTP) and OIDC/SSO, an account lock-out list, roles (read-only users, who may use destructive tools), password-change notification, and audit retention / export to syslog or an external SIEM. |
 | S4 | Docker socket mounted in the GUI container | P2 | L | `/var/run/docker.sock` gives the container control of the host daemon. Both MCP images already support `streamable-http` (`PROXMOX_MCP_TRANSPORT`, `UXMCP_TRANSPORT`, port 8080, path `/mcp`). Run them as separate compose services and add an HTTP MCP client, so the socket is no longer needed. Alternative: front the socket with a restricted proxy that only allows `docker run` of the two MCP images. |
@@ -35,6 +34,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.13.0:** chat modes plan / auto / ask, server-side approval of destructive actions (S1), browser notifications, per-user preferences.
 - **1.12.2:** Hosts page redesigned; search in the SSH servers.
 - **1.12.1:** SSH servers are edited in a modal dialog.
 - **1.12.0:** long conversations trimmed to the model's context (P1), 🖥 Hosts page (what was done on each server), recipes run on several servers, incident reports from a chat; general facts by topic, why each memory item was given, 👎 wrong facts, Memory › Cleanup, possibly outdated facts, optional similarity model for recipes and documents.

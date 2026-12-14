@@ -39,6 +39,38 @@ _READ_TOOL = re.compile(r"^(list_|get_|check_|tail_|grep_|search_|read_|watch_|t
                         r"document_get)")
 
 
+# Destructive actions: confirmed by the user when they ask for it (Configuration › My preferences).
+_DESTRUCTIVE_TOOL = re.compile(
+    r"^(vm_delete|vm_stop|vm_shutdown|vm_reboot|vm_unlink_disk|vm_template|vm_migrate|vm_move_disk|node_reboot|"
+    r"node_shutdown|node_apt_upgrade|rollback_snapshot|restore_backup|prune_backups|delete_\w+|remove_\w+|"
+    r"kill_process|user_control|apply_network_config|firewall_control|mount_control|cancel_task)$")
+_DESTRUCTIVE_CMD = re.compile(
+    r"(^|[;&|`(]\s*|\bsudo\s+)(\w+=\S*\s+)*("
+    r"rm\s|rmdir\s|shred\s|mkfs\S*|dd\s+[^|;]*\bof=|wipefs|fdisk|sfdisk|parted|sgdisk|"
+    r"lvremove|vgremove|pvremove|lvreduce|zpool\s+destroy|zfs\s+destroy|ceph\s+osd\s+(out|purge|destroy|rm)|"
+    r"qm\s+(destroy|stop|shutdown|reboot|rollback|delsnapshot|unlink)|pct\s+(destroy|stop|shutdown|reboot|rollback|delsnapshot)|"
+    r"pvecm\s+delnode|reboot|shutdown|poweroff|halt|init\s+[06]|"
+    r"systemctl\s+(stop|disable|mask|kill|reboot|poweroff|halt|isolate)|service\s+\S+\s+stop|"
+    r"userdel|groupdel|kill\s|pkill|killall|truncate\s|"
+    r"docker\s+(rm|rmi|kill|stop|volume\s+rm|network\s+rm|system\s+prune|compose\s+down)|podman\s+(rm|rmi|kill|stop)|"
+    r"iptables\s+-(F|X|P)|nft\s+flush|ufw\s+(disable|reset|deny)|firewall-cmd\s+[^;|]*--remove|"
+    r"ip\s+(link\s+set\s+\S+\s+down|addr\s+(del|flush)|route\s+(del|flush))|ifdown|nmcli\s+\S+\s+(down|del)|"
+    r"(apt|apt-get|dnf|yum|zypper)\s+(-\S+\s+)*(remove|purge|erase|autoremove)|"
+    r"git\s+(reset\s+--hard|clean\s+-\S*f|push\s+[^;|]*--force)|crontab\s+-r)"
+    r"|\b(drop\s+(database|table|schema)|truncate\s+table)\b", re.I)
+
+
+def is_destructive(tool: str, args: Any) -> bool:
+    """Whether a tool call can destroy data, stop a service or a machine, or cut access (heuristic)."""
+    name = tool.split("__")[-1]
+    if name in ("execute_command", "broadcast_command"):
+        return bool(_DESTRUCTIVE_CMD.search(command_of(args)))
+    if name in ("service_control", "docker_control", "nginx_control", "apache_control"):
+        action = str((args or {}).get("action") or "").lower() if isinstance(args, dict) else ""
+        return action in ("stop", "restart", "disable", "kill", "remove", "rm", "mask")
+    return bool(_DESTRUCTIVE_TOOL.match(name))
+
+
 def server_map() -> dict[str, dict]:
     """The SSH servers of the Linux MCP: server_id -> {label, host, vmid}."""
     out, i = {}, 1
@@ -102,7 +134,7 @@ def history(st: Any, host: str, *, limit: int = 100, before: Optional[int] = Non
     want = host.strip().lower()
     smap = server_map()
     aliases = {want} | {s["label"].lower() for s in smap.values() if want in (s["label"].lower(), s["host"].lower())}
-    base, base_args = ["category='tool'"], []
+    base, base_args = ["category='tool'", "status<>'blocked'"], []   # blocked: not run (plan mode, denied)
     if days:
         base.append("ts>=?")
         base_args.append(time.time() - days * 86400)
@@ -130,7 +162,7 @@ def known(st: Any, scan: int = 20000) -> list[dict]:
     smap = server_map()
     seen: dict[str, dict] = {s["label"]: {"name": s["label"], "calls": 0, "changes": 0, "last": None, "configured": True}
                              for s in smap.values()}
-    for r in st.execute("SELECT * FROM audit WHERE category='tool' ORDER BY id DESC LIMIT ?", [scan]):
+    for r in st.execute("SELECT * FROM audit WHERE category='tool' AND status<>'blocked' ORDER BY id DESC LIMIT ?", [scan]):
         it = _item(r, smap)
         for h in it["hosts"]:
             e = seen.setdefault(h, {"name": h, "calls": 0, "changes": 0, "last": None, "configured": False})

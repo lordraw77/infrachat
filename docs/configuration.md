@@ -66,7 +66,7 @@ Host, port (default `8006`), user, password or **token ID + token secret**, SSL 
 
 ## SSH servers
 
-The list of Linux servers (host, port, user, VMID, tags) moved here from the sidebar; use `sort` to order it by name.
+The list of Linux servers (host, port, user, VMID, tags) moved here from the sidebar; use `sort` to order it by name and the **search** box to find a server by name, host, user, tag or VMID. **Edit** opens the server in a modal dialog; the form below the list adds a new one.
 
 ![SSH servers](assets/screenshots/config-ssh.png)
 
@@ -158,3 +158,13 @@ Values with spaces, `#` or quotes are quoted automatically when saved from the G
 The bundled `docker-compose.yml` starts a small `redis` service (`redis:7.4-alpine`, 64 MB, no persistence, not published on the host) and points InfraChat to it with `INFRACHAT_REDIS_URL=redis://redis:6379/0`. You can change or clear the URL in *Configuration > General*; with an empty URL, or if Redis is unreachable, the cache works in memory. Only routing decisions and the model list are cached; tool results never are, because infrastructure state changes.
 
 If you run the image on its own (`docker run lordraw/infrachat`), there is no Redis and the cache is in memory unless you set the URL.
+
+## My preferences
+
+Settings of the signed-in user (without authentication, shared by everyone using the instance):
+
+| Setting | What it does |
+| --- | --- |
+| **Mode of new requests** | **📋 plan** (analysis and a report, nothing changed), **⚡ auto** (everything runs without asking), **✋ ask** (every command waits for approval). Also chosen next to *Send* for each request; the last one is remembered. See [the user guide](user-guide.md#plan-auto-and-ask). |
+| **Ask me to approve destructive actions** | Deleting, stopping, rebooting, rolling back, removing packages or users, firewall and network changes wait for ✓ Approve / ✗ Deny, in auto mode too. On by default. |
+| **Browser notification when a request ends** | A notification when a request finishes, fails, is stopped or waits for an approval while the page is not in view. Shows the browser permission, with *Allow notifications* and *Send a test*. On by default. |

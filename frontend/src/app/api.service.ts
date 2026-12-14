@@ -104,6 +104,14 @@ export interface HostCall {
   purpose: string; command: string; args: Record<string, unknown>; hosts: string[]; change: boolean; result: string;
 }
 
+export type ChatMode = 'plan' | 'auto' | 'ask';
+/** Per-user preferences (Configuration › My preferences). */
+export interface Prefs { mode: ChatMode; confirm_destructive: boolean; notify: boolean }
+/** An action a running request waits for the user to approve. */
+export interface Approval {
+  id: string; name: string; args: Record<string, unknown>; purpose: string; destructive: boolean; mode: ChatMode; hosts: string[];
+}
+
 export interface ChatInfo { id: string; title: string; updated: number; running?: boolean; snippet?: string }
 
 export interface ChatFile { id: string; name: string; mime: string; size: number; kind: 'image' | 'pdf' | 'docx' | 'text' }
@@ -119,12 +127,14 @@ export interface MemUsed {
 
 export type ChatEvent =
   | { ev: 'snapshot'; data: { events: [string, unknown][]; live: string } }
-  | { ev: 'user'; data: { text: string; files?: ChatFile[] } }
+  | { ev: 'user'; data: { text: string; files?: ChatFile[]; mode?: ChatMode } }
+  | { ev: 'approval'; data: Approval }
+  | { ev: 'approval_result'; data: { id: string; decision: 'approve' | 'deny' | 'timeout'; by: string } }
   | { ev: 'attachment'; data: ChatFile & { sec: number; chars?: number; model?: string; truncated?: boolean; error?: string } }
   | { ev: 'stopped'; data: { sec: number } }
   | { ev: 'route'; data: { domains: string[]; via?: string } }
   | { ev: 'tool_call'; data: { id: string; name: string; args: unknown; purpose?: string } }
-  | { ev: 'tool_result'; data: { id: string; name: string; sec: number; result: string; error: boolean } }
+  | { ev: 'tool_result'; data: { id: string; name: string; sec: number; result: string; error: boolean; blocked?: boolean } }
   | { ev: 'llm'; data: { sec: number; prompt: number | null; completion: number | null } }
   | { ev: 'token'; data: { text: string } }
   | { ev: 'memory'; data: { facts: number; available?: number; named_available?: number; named_given?: number; items?: MemUsed[]; recipes?: MemRef[]; documents?: MemRef[] } }
@@ -239,16 +249,20 @@ export class ApiService {
   chats = (q = '') => this.json<ChatInfo[]>('/api/chats' + (q.trim() ? '?q=' + encodeURIComponent(q.trim()) : ''));
   getChat = (id: string) =>
     this.json<{ id: string; title: string; events: [string, unknown][]; running: boolean; live: string }>('/api/chats/' + id);
+  approve = (sid: string, id: string, decision: 'approve' | 'deny' | 'approve_all') =>
+    this.send<{ ok: boolean }>('POST', `/api/chats/${sid}/approval`, { id, decision });
+  prefs = () => this.json<{ prefs: Prefs; defaults: Prefs }>('/api/prefs');
+  savePrefs = (p: Partial<Prefs>) => this.send<{ prefs: Prefs }>('PUT', '/api/prefs', p);
   chatReport = (id: string) => this.send<{ markdown: string; title: string; model: string }>('POST', `/api/chats/${id}/report`);
   deleteChat = (id: string) => this.json<{ ok: boolean }>('/api/chats/' + id, { method: 'DELETE' });
 
   /** Streaming chat (SSE over POST, hence fetch rather than EventSource). */
-  async chat(message: string, session: string, onEvent: (e: ChatEvent) => void, files: Upload[] = []): Promise<void> {
+  async chat(message: string, session: string, onEvent: (e: ChatEvent) => void, files: Upload[] = [], mode?: ChatMode): Promise<void> {
     const attachments = files.map(f => ({ name: f.name, type: f.type, data: f.data }));
     const r = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(attachments.length ? { message, session, attachments } : { message, session }),
+      body: JSON.stringify({ message, session, ...(mode ? { mode } : {}), ...(attachments.length ? { attachments } : {}) }),
     });
     await this.readEvents(r, onEvent);
   }

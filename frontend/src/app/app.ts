@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
-import { ApiService, AuthConfig, ChatEvent, ChatFile, ChatInfo, MemRef, MemUsed, Status, Upload, User } from './api.service';
+import { ApiService, Approval, AuthConfig, ChatEvent, ChatFile, ChatInfo, ChatMode, MemRef, MemUsed, Prefs, Status, Upload, User } from './api.service';
 import { md } from './markdown';
 import { ConfigPage } from './config';
 import { LoginPage } from './login';
@@ -10,7 +10,11 @@ import { MemoryPage } from './memory';
 import { HostsPage } from './hosts';
 
 interface Item {
-  kind: 'user' | 'bot' | 'err' | 'step' | 'meta' | 'memory';
+  kind: 'user' | 'bot' | 'err' | 'step' | 'meta' | 'memory' | 'approval';
+  mode?: ChatMode;        // user: the mode the request ran in
+  approval?: Approval;    // approval: the action waiting for the user
+  decision?: 'approve' | 'deny' | 'timeout' | '';   // approval: what was decided ('' = waiting)
+  by?: string;
   text?: string;   // user/err text, or the markdown source of an answer
   files?: ChatFile[];   // user: attached files
   facts?: { entity: string; items: MemUsed[] }[];   // memory: the facts given to the model, by entity
@@ -27,6 +31,7 @@ interface Item {
   sec?: number;
   failed?: boolean;
   done?: boolean;
+  blocked?: boolean;   // step: not run (plan mode, denied)
 }
 
 const MAX_FILES = 10;
@@ -78,7 +83,7 @@ class ChatState {
   t0 = 0;
   push(i: Item) { this.items.update(a => [...a, i]); }
   patch(id: string, p: Partial<Item>) {
-    this.items.update(a => a.map(i => (i.kind === 'step' && i.id === id ? { ...i, ...p } : i)));
+    this.items.update(a => a.map(i => ((i.kind === 'step' || i.kind === 'approval') && i.id === id ? { ...i, ...p } : i)));
   }
 }
 
@@ -225,6 +230,7 @@ export class App {
 
   private start() {
     this.api.unauthorized.set(false);
+    this.loadPrefs();
     this.loadChats().then(() => {   // after a reload, go back to the request that is still running
       const running = this.chats().find(c => c.running);
       if (running && !this.items().length) this.openChat(running.id);
@@ -287,7 +293,7 @@ export class App {
   private async refresh() { this.status.set(await this.api.status()); }
   private push(i: Item) { this.cur().push(i); }
 
-  onConfigChanged() { this.refresh().catch(() => undefined); }
+  onConfigChanged() { this.refresh().catch(() => undefined); this.loadPrefs(); }
 
   async loadChats() {
     const q = this.query();
@@ -336,7 +342,7 @@ export class App {
       if (c.running) {                                             // running on the server (page reload, other tab)
         st.busy.set(true);
         st.pending.set('⏳ processing…');
-        this.follow(id, st, () => this.api.attach(id, e => this.handle(e, st)));
+        this.follow(id, st, () => this.api.attach(id, e => { this.handle(e, st); this.notify(e, id); }));
       } else {
         for (const [ev, data] of c.events) this.handle({ ev, data } as ChatEvent, st);
         st.pending.set('');  // replaying 'route' must not leave the "processing" state behind
@@ -385,6 +391,60 @@ export class App {
   async onModel(ev: Event) {
     try { await this.api.setModel((ev.target as HTMLSelectElement).value); }
     catch (e) { this.push({ kind: 'err', text: (e as Error).message }); await this.refresh().catch(() => undefined); }
+  }
+
+  /** The caller's preferences, and the mode of the next request (remembered in the preferences). */
+  prefs = signal<Prefs>({ mode: 'auto', confirm_destructive: true, notify: true });
+  mode = signal<ChatMode>('auto');
+  readonly modes: { id: ChatMode; icon: string; label: string; hint: string }[] = [
+    { id: 'plan', icon: '📋', label: 'plan', hint: 'Plan: analysis only, with read-only commands; ends with a report of what to do. Nothing is changed.' },
+    { id: 'auto', icon: '⚡', label: 'auto', hint: 'Auto: does everything without asking (destructive actions are confirmed if set in My preferences).' },
+    { id: 'ask', icon: '✋', label: 'ask', hint: 'Ask: every command or tool call waits for your approval before it runs.' },
+  ];
+
+  async loadPrefs() {
+    try { const p = (await this.api.prefs()).prefs; this.prefs.set(p); this.mode.set(p.mode); } catch { /* defaults */ }
+  }
+
+  setMode(m: ChatMode) {
+    this.mode.set(m);
+    this.prefs.update(p => ({ ...p, mode: m }));
+    this.api.savePrefs({ mode: m }).catch(() => undefined);
+  }
+
+  modeOf(m?: ChatMode) { return this.modes.find(x => x.id === m); }
+
+  async decide(i: Item, decision: 'approve' | 'deny' | 'approve_all') {
+    const a = i.approval;
+    if (!a) return;
+    try { await this.api.approve(this.sid(), a.id, decision); }
+    catch (e) { this.cur().push({ kind: 'err', text: (e as Error).message }); }
+  }
+
+  approvalCommand(a: Approval) { return typeof a.args['command'] === 'string' ? a.args['command'] as string : ''; }
+  approvalArgs(a: Approval) {
+    return Object.entries(a.args).filter(([k]) => k !== 'command').map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' · ');
+  }
+
+  /** Browser notification when a request ends or waits for an approval, if the page is not in view. */
+  private notify(e: ChatEvent, chat: string) {
+    if (!['done', 'error', 'stopped', 'approval'].includes(e.ev) || !this.prefs().notify) return;
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    const inView = !document.hidden && document.hasFocus() && this.sid() === chat && this.view() === 'chat';
+    if (inView) return;
+    const title = this.chats().find(c => c.id === chat)?.title || 'InfraChat';
+    let body = '';
+    switch (e.ev) {
+      case 'done': body = `Finished in ${e.data.sec}s`; break;
+      case 'error': body = 'Ended with an error: ' + e.data.message; break;
+      case 'stopped': body = 'Stopped'; break;
+      case 'approval': body = `Waiting for your approval: ${e.data.destructive ? '⚠ ' : ''}${e.data.purpose || e.data.name}`; break;
+      default: return;
+    }
+    try {
+      const n = new Notification(title, { body, tag: 'infrachat-' + chat, icon: '/icon-192.png' });
+      n.onclick = () => { window.focus(); this.view.set('chat'); if (this.sid() !== chat) this.openChat(chat); n.close(); };
+    } catch { /* some browsers only allow notifications from a service worker */ }
   }
 
   report = signal<{ loading: boolean; markdown?: string; html?: string; error?: string; model?: string; title?: string } | null>(null);
@@ -496,10 +556,13 @@ export class App {
     st.stopping.set(false);
     st.pending.set(files.length ? `⏳ reading ${files.length} attachment${files.length === 1 ? '' : 's'}…` : '⏳ processing…');
     st.t0 = performance.now();
+    if (this.prefs().notify && 'Notification' in window && Notification.permission === 'default')
+      Notification.requestPermission().catch(() => undefined);   // asked once, on a click (browsers require it)
     await this.follow(id, st, () => this.api.chat(text, id, e => {
       this.handle(e, st);
+      this.notify(e, id);
       if (e.ev === 'user') this.loadChats();   // the new chat shows up in the history, marked as running
-    }, files));
+    }, files, this.mode()));
   }
 
   private handle(e: ChatEvent, st: ChatState) {
@@ -511,7 +574,12 @@ export class App {
         st.live.set(e.data.live);
         st.pending.set(e.data.live ? '' : '⏳ processing…');
         break;
-      case 'user': st.push({ kind: 'user', text: e.data.text, files: e.data.files }); break;
+      case 'user': st.push({ kind: 'user', text: e.data.text, files: e.data.files, mode: e.data.mode }); break;
+      case 'approval':
+        st.live.set('');
+        st.push({ kind: 'approval', id: 'ap-' + e.data.id, approval: e.data, decision: '' });
+        break;
+      case 'approval_result': st.patch('ap-' + e.data.id, { decision: e.data.decision, by: e.data.by }); break;
       case 'attachment': {
         const d = e.data;
         const what = d.error ? `⚠ ${d.name}: ${d.error}`
@@ -555,7 +623,7 @@ export class App {
         }
         break;
       case 'tool_result':
-        st.patch(e.data.id, { done: true, failed: e.data.error, sec: e.data.sec, result: e.data.result });
+        st.patch(e.data.id, { done: true, failed: e.data.error, sec: e.data.sec, result: e.data.result, blocked: e.data.blocked });
         break;
       case 'answer':
         console.debug(`[infrachat] answer at +${((performance.now() - st.t0) / 1000).toFixed(1)}s`);

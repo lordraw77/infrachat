@@ -32,6 +32,8 @@ CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
 CREATE INDEX IF NOT EXISTS audit_user ON audit(user, ts);
 CREATE INDEX IF NOT EXISTS audit_cat ON audit(category, action, ts);
 CREATE INDEX IF NOT EXISTS audit_chat ON audit(chat, ts);
+CREATE TABLE IF NOT EXISTS prefs (
+    user TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated REAL NOT NULL, PRIMARY KEY (user, key));
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
     BEGIN SELECT RAISE(ABORT, 'the audit trail is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
@@ -91,6 +93,20 @@ class Store:
             return self._conn().execute(sql, tuple(args)).fetchall()
 
     # ── sessions ─────────────────────────────────────────────────────────────
+    # ── per-user preferences ─────────────────────────────────────────────────
+    def get_prefs(self, user: str) -> dict:
+        """The preferences a user saved, as {key: value} (values are JSON)."""
+        return {r["key"]: json.loads(r["value"]) for r in self.execute("SELECT key, value FROM prefs WHERE user=?", [user])}
+
+    def set_prefs(self, user: str, values: dict) -> None:
+        now = time.time()
+        with self._lock:
+            c = self._conn()
+            with c:
+                for k, v in values.items():
+                    c.execute("INSERT INTO prefs(user, key, value, updated) VALUES (?,?,?,?) ON CONFLICT(user, key) "
+                              "DO UPDATE SET value=excluded.value, updated=excluded.updated", (user, k, json.dumps(v), now))
+
     def create_session(self, token: str, username: str, ttl: float, ip: str, ua: str) -> None:
         now = time.time()
         self.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?,?)",

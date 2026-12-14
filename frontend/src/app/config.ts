@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, output, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ApiService, Config } from './api.service';
+import { ApiService, ChatMode, Config, Prefs } from './api.service';
 
-type ConfigTab = 'mcp' | 'models' | 'llm' | 'proxmox' | 'ssh' | 'general' | 'auth';
+type ConfigTab = 'prefs' | 'mcp' | 'models' | 'llm' | 'proxmox' | 'ssh' | 'general' | 'auth';
 const TAB_KEY = 'infrachat_config_tab';
 interface ProviderDraft { api_key: string; model: string; base_url: string }
 const emptyServer = () => ({ label: '', host: '', port: '22', user: '', password: '', sudo_password: '', key_path: '', vmid: '', tags: '' });
@@ -48,6 +48,34 @@ export class ConfigPage {
     const k = d === 'asc' ? 1 : -1;
     return [...list].sort((x, y) => k * x.label.localeCompare(y.label, undefined, { numeric: true, sensitivity: 'base' }));
   });
+  // ── my preferences (per user) ──
+  prefs = signal<Prefs | null>(null);
+  notifyPerm = signal<string>(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
+
+  async loadPrefs() {
+    try { this.prefs.set((await this.api.prefs()).prefs); } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+  }
+
+  async savePref(p: Partial<Prefs>, ok: string) {
+    try {
+      this.prefs.set((await this.api.savePrefs(p)).prefs);
+      this.msg.set({ ok: true, text: ok });
+      this.changed.emit();
+    } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+  }
+
+  setDefaultMode(m: ChatMode) { return this.savePref({ mode: m }, `New requests start in ${m} mode`); }
+
+  async allowNotifications() {
+    if (typeof Notification === 'undefined') return;
+    this.notifyPerm.set(await Notification.requestPermission());
+  }
+
+  testNotification() {
+    try { new Notification('InfraChat', { body: 'Notifications work: you will see one when a request ends.', icon: '/icon-192.png' }); }
+    catch (e) { this.msg.set({ ok: false, text: 'This browser refused the notification: ' + (e as Error).message }); }
+  }
+
   cycleSort() { this.serverSort.update(d => (d === 'none' ? 'asc' : d === 'asc' ? 'desc' : 'none')); }
 
   tabs: { id: ConfigTab; label: string }[] = [
@@ -58,6 +86,7 @@ export class ConfigPage {
     { id: 'proxmox', label: 'Proxmox' },
     { id: 'ssh', label: 'SSH servers' },
     { id: 'auth', label: 'Authentication' },
+    { id: 'prefs', label: 'My preferences' },
   ];
   tab = signal<ConfigTab>(this.loadTab());
   authForm = { enabled: true, url: '', base_dn: '', users_dn: '', bind_dn: '', bind_password: '', flavor: 'lldap', lldap_url: '',
@@ -70,6 +99,7 @@ export class ConfigPage {
   private loadingModels = new Set<string>();
 
   constructor() {
+    this.loadPrefs();
     this.load();
     this.loadChat();
     effect(() => { try { localStorage.setItem(TAB_KEY, this.tab()); } catch { /* storage unavailable */ } });

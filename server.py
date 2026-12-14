@@ -147,6 +147,8 @@ class Turn:
         self.subs: list[queue.Queue] = []
         self.live = ""            # answer text streamed so far (not yet a saved event)
         self.started = time.time()
+        self.approval: Optional[dict] = None   # the tool call waiting for the user: {id, ev, decision, by}
+        self.approve_all = False               # ASK mode: "approve all" for the rest of this request
 
     def publish(self, ev: str, data: dict) -> None:
         """Call with `mu` held."""
@@ -397,6 +399,23 @@ def memory_embedder() -> Optional[memory.Embedder]:
         resp = llm.embeddings.create(model=model, input=texts, timeout=15)
         return [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
     return model, embed
+
+
+# Per-user preferences (Configuration › My preferences): chat mode, confirmation of destructive actions,
+# browser notification when a request ends.
+PREF_DEFAULTS: dict[str, Any] = {"mode": "auto", "confirm_destructive": True, "notify": True}
+APPROVAL_TIMEOUT = 3600   # seconds an action waits for the user's decision before it is denied
+
+
+def user_prefs(user: str) -> dict:
+    saved = store.STORE.get_prefs(user or "")
+    out = dict(PREF_DEFAULTS)
+    for k, v in saved.items():
+        if k in out and type(v) is type(out[k]):
+            out[k] = v
+    if out["mode"] not in agent.MODES:
+        out["mode"] = PREF_DEFAULTS["mode"]
+    return out
 
 
 HISTORY_RANGE = (4000, 2000000)
@@ -709,8 +728,51 @@ def chat_completion(llm: Any, kwargs: dict, cancel: threading.Event, on_token) -
     return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=usage)
 
 
+def gate_tool(session: str, mode: str | None, confirm_destructive: bool, call_id: str, fn: str, shown: dict,
+              why: str, emit, cancel: threading.Event) -> str:
+    """Decide whether an infrastructure tool call may run: "" = run it, "cancel" = the user stopped the request,
+    any other text = not run (the reason, given to the model as the tool result).
+
+    PLAN: calls that change something are not run. ASK: every call waits for the user's approval (until "approve
+    all"). Any mode: destructive calls wait for approval when the user asked for it (`confirm_destructive`)."""
+    if mode == "plan":
+        if hosts.is_change(fn, shown):
+            where = ", ".join(hosts.hosts_of(shown)) or "the target"
+            return (f"NOT RUN: PLAN mode is read-only and this call would change {where}. Do not try it in another "
+                    "form: put it in the plan (exact command, host, risks, rollback) and go on with the analysis.")
+        return ""
+    destructive = hosts.is_destructive(fn, shown)
+    turn = S.turns.get(session)
+    ask = (mode == "ask" and not (turn and turn.approve_all)) or (destructive and confirm_destructive)
+    if not ask:
+        return ""
+    if turn is None:   # nobody can answer (not a chat request)
+        return "NOT RUN: this action needs the user's approval and nobody can give it here."
+    ev = threading.Event()
+    turn.approval = {"id": call_id, "ev": ev, "decision": None, "by": ""}
+    emit("approval", {"id": call_id, "name": fn, "args": shown, "purpose": why, "destructive": destructive,
+                      "mode": mode or "auto", "hosts": hosts.hosts_of(shown)})
+    t0 = time.monotonic()
+    while not ev.wait(0.5):
+        if cancel.is_set():
+            turn.approval = None
+            return "cancel"
+        if time.monotonic() - t0 > APPROVAL_TIMEOUT:
+            turn.approval["decision"] = "timeout"
+            break
+    decision, by = turn.approval["decision"], turn.approval["by"]
+    turn.approval = None
+    emit("approval_result", {"id": call_id, "decision": decision, "by": by})
+    if decision == "approve":
+        return ""
+    if decision == "timeout":
+        return "NOT RUN: nobody approved this action within an hour. Stop here and say what is still to do."
+    return ("NOT RUN: the user DENIED this action. Do not try it again in another form: propose an alternative, "
+            "or stop and say what remains to do.")
+
+
 def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event | None = None,
-                    route_text: str | None = None) -> None:
+                    route_text: str | None = None, mode: str | None = None, confirm_destructive: bool = True) -> None:
     """Equivalent of agent.run_turn, but emits events instead of printing.
     `cancel` is this turn's own stop event (the global one when not given)."""
     cancel = cancel or S.cancel
@@ -741,7 +803,7 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
     tools = S.registry.tools_for(domains)
     if "linux" in domains or "proxmox" in domains:
         tools = tools + [HOST_TOOL]
-    prompt = agent.build_system_prompt(domains)
+    prompt = agent.build_system_prompt(domains, mode, gate=confirm_destructive)
     turn = S.turns.get(session)
     user = turn.user if turn else current_user()
     if memory_enabled():
@@ -837,6 +899,16 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
             else:
                 why, shown = S.registry.split_purpose(fn, args)
                 call = lambda: S.registry.call(fn, args)  # noqa: E731
+                refusal = gate_tool(session, mode, confirm_destructive, tc["id"], fn, shown, why, emit, cancel)
+                if refusal == "cancel":
+                    stopped()
+                    return
+                if refusal:
+                    emit("tool_call", {"id": tc["id"], "name": fn, "args": shown, "purpose": why})
+                    emit("tool_result", {"id": tc["id"], "name": fn, "sec": 0, "result": refusal, "error": True,
+                                         "blocked": True})
+                    history.append({"role": "tool", "tool_call_id": tc["id"], "content": refusal})
+                    continue
             log(f"tool: {fn} called" + (f" — {why}" if why else ""))
             emit("tool_call", {"id": tc["id"], "name": fn, "args": shown, "purpose": why})
             t1 = time.perf_counter()
@@ -1426,6 +1498,56 @@ async def get_chat(sid: str):
     return {"id": sid, "title": d["title"], "events": d["events"], "running": False, "live": ""}
 
 
+@app.post("/api/chats/{sid}/approval")
+async def chat_approval(sid: str, request: Request):
+    """The user's decision on the action a running request is waiting for: {"id", "decision": approve | deny |
+    approve_all} (approve_all: also every later call of this request, except destructive ones when confirmed)."""
+    b = await request.json()
+    decision = str(b.get("decision") or "")
+    if decision not in ("approve", "deny", "approve_all"):
+        return JSONResponse({"error": "decision must be approve, deny or approve_all"}, status_code=400)
+    turn = S.turns.get(sid)
+    if turn is None or (auth_enabled() and turn.user != current_user()):
+        return JSONResponse({"error": "no running request in this chat"}, status_code=404)
+    a = turn.approval
+    if not a or a["id"] != b.get("id") or a["decision"] is not None:
+        return JSONResponse({"error": "this action is not waiting for a decision any more"}, status_code=409)
+    if decision == "approve_all":
+        turn.approve_all = True
+    a["decision"], a["by"] = ("deny" if decision == "deny" else "approve"), current_user()
+    a["ev"].set()
+    audit("chat", "approval", chat=sid, target=decision, status="ok" if decision != "deny" else "denied",
+          detail={"call": a["id"], "decision": decision})
+    return {"ok": True}
+
+
+@app.get("/api/prefs")
+async def prefs_get():
+    """The caller's preferences (defaults for what was never saved)."""
+    return {"prefs": await asyncio.to_thread(user_prefs, current_user()), "defaults": PREF_DEFAULTS}
+
+
+@app.put("/api/prefs")
+async def prefs_put(request: Request):
+    b = await request.json()
+    if not isinstance(b, dict):
+        return JSONResponse({"error": "expected an object"}, status_code=400)
+    upd = {}
+    for k, v in b.items():
+        if k not in PREF_DEFAULTS:
+            return JSONResponse({"error": f"unknown preference {k!r}"}, status_code=400)
+        if type(v) is not type(PREF_DEFAULTS[k]) or (k == "mode" and v not in agent.MODES):
+            return JSONResponse({"error": f"invalid value for {k}"}, status_code=400)
+        upd[k] = v
+    user = current_user()
+    before = await asyncio.to_thread(user_prefs, user)
+    await asyncio.to_thread(store.STORE.set_prefs, user or "", upd)
+    changed = {k: {"old": before[k], "new": v} for k, v in upd.items() if before[k] != v}
+    if changed and set(changed) != {"mode"}:   # switching the chat mode is not worth an audit entry
+        audit("prefs", "change", target=",".join(sorted(changed)), detail=changed)
+    return {"prefs": await asyncio.to_thread(user_prefs, user)}
+
+
 @app.post("/api/chats/{sid}/report")
 async def chat_report(sid: str):
     """An incident / change report of the chat, written by the chat model: {"markdown"}."""
@@ -1521,7 +1643,8 @@ def _audit_turn_event(meta: dict, sid: str, ev: str, data: dict, pending: dict) 
 
     if ev == "user":
         text, cut = store.clip(data["text"])
-        rec("chat", "message", target=text[:100], detail={"text": text, "chars": len(data["text"]), "truncated": cut})
+        rec("chat", "message", target=text[:100], detail={"text": text, "chars": len(data["text"]), "truncated": cut,
+                                                          "mode": data.get("mode", "")})
     elif ev == "attachment":
         rec("chat", "attachment", target=data.get("name", ""), status="error" if data.get("error") else "ok",
             duration_ms=int(data.get("sec", 0) * 1000), detail=data)
@@ -1529,12 +1652,17 @@ def _audit_turn_event(meta: dict, sid: str, ev: str, data: dict, pending: dict) 
         rec("chat", "route", target=",".join(data["domains"]), detail=data)
     elif ev == "llm":
         rec("llm", "completion", target=data.get("model", ""), duration_ms=int(data["sec"] * 1000), detail=data)
+    elif ev == "approval":
+        rec("chat", "approval.request", target=data.get("name", ""), status="waiting",
+            detail={"call": data["id"], "args": data.get("args", {}), "purpose": data.get("purpose", ""),
+                    "destructive": data.get("destructive", False), "mode": data.get("mode", ""), "hosts": data.get("hosts", [])})
     elif ev == "tool_call":
         pending[data["id"]] = data
     elif ev == "tool_result":
         call = pending.pop(data["id"], {})
         res, cut = store.clip(str(data.get("result", "")))
-        rec("tool", data.get("name", ""), target=data.get("name", ""), status="error" if data.get("error") else "ok",
+        rec("tool", data.get("name", ""), target=data.get("name", ""),
+            status="blocked" if data.get("blocked") else "error" if data.get("error") else "ok",
             duration_ms=int(data.get("sec", 0) * 1000),
             detail={"purpose": call.get("purpose", ""), "args": call.get("args", {}), "result": res, "result_chars": len(str(data.get("result", ""))),
                     "truncated": cut, "hosts": hosts.hosts_of(call.get("args", {}))})
@@ -1562,6 +1690,10 @@ async def chat(request: Request):
         return JSONResponse({"error": str(exc)}, status_code=400)
     if not text and not atts:
         return JSONResponse({"error": "empty message"}, status_code=400)
+    prefs = user_prefs(current_user())
+    mode = str(body.get("mode") or prefs["mode"])
+    if mode not in agent.MODES:
+        return JSONResponse({"error": f"unknown mode {mode!r}: plan, auto or ask"}, status_code=400)
     if not S.available:
         return JSONResponse({"error": "No MCP server is running. Check the Configuration page "
                                       "(MCP servers tab) and restart the MCP."}, status_code=503)
@@ -1593,7 +1725,7 @@ async def chat(request: Request):
         try:
             ensure_loaded(session)
             shown = text or "📎 " + ", ".join(a.name for a in atts)
-            emit("user", {"text": shown, **({"files": [a.meta() for a in atts]} if atts else {})})
+            emit("user", {"text": shown, "mode": mode, **({"files": [a.meta() for a in atts]} if atts else {})})
             full = text
             if atts:
                 attachments.store(UPLOADS_DIR, session, atts)
@@ -1606,7 +1738,8 @@ async def chat(request: Request):
                 except Cancelled:
                     emit("stopped", {"sec": round(time.perf_counter() - t0, 2)})
                     return
-            run_turn_events(session, full, emit, cancel, route_text=text or None)
+            run_turn_events(session, full, emit, cancel, route_text=text or None, mode=mode,
+                            confirm_destructive=prefs["confirm_destructive"])
         except Exception as exc:  # noqa: BLE001
             emit("error", {"message": f"{type(exc).__name__}: {exc}"})
         finally:

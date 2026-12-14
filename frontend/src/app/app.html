@@ -116,7 +116,8 @@
   <div id="log" #log (scroll)="onScroll()">
     @for (i of items(); track $index) {
       @switch (i.kind) {
-        @case ('user') { <div class="msg user" [attr.data-i]="$index">{{ i.text }}
+        @case ('user') { <div class="msg user" [attr.data-i]="$index">@if (i.mode && i.mode !== 'auto') {
+            <span class="modechip m-{{ i.mode }}" [title]="modeOf(i.mode)?.hint">{{ modeOf(i.mode)?.icon }} {{ i.mode }}</span> }{{ i.text }}
           @if (i.files?.length) {
             <div class="files">
               @for (f of i.files; track f.id) {
@@ -136,6 +137,31 @@
             @if ($last && !busy()) { <button type="button" class="copy" (click)="makeReport()" [disabled]="report()?.loading"
               title="Write an incident / change report of this conversation: problem, cause, commands run, resolution, follow-ups">📝 report</button> }
           </div></div> }
+        @case ('approval') { @if (i.approval; as a) {
+          <div class="approval" [class.destructive]="a.destructive" [class.decided]="i.decision">
+            <div class="row">
+              <b>{{ a.destructive ? '⚠ Destructive action' : '✋ Approval needed' }}</b>
+              <span class="mono meta">{{ a.name }}</span>
+              @if (a.hosts.length) { <span class="meta">on {{ a.hosts.join(', ') }}</span> }
+            </div>
+            @if (a.purpose) { <div>{{ a.purpose }}</div> }
+            @if (approvalCommand(a)) { <pre class="res mono">{{ approvalCommand(a) }}</pre> }
+            @if (approvalArgs(a)) { <div class="meta mono">{{ approvalArgs(a) }}</div> }
+            @if (!i.decision) {
+              @if (busy()) {
+                <div class="row">
+                  <button type="button" class="primary" (click)="decide(i, 'approve')">✓ Approve</button>
+                  <button type="button" class="danger" (click)="decide(i, 'deny')">✗ Deny</button>
+                  @if (a.mode === 'ask' && !a.destructive) {
+                    <button type="button" (click)="decide(i, 'approve_all')" title="Run this and every later call of this request without asking (destructive ones still ask if set in My preferences)">✓ Approve all for this request</button>
+                  }
+                </div>
+              } @else { <div class="meta">not decided (the request ended)</div> }
+            } @else {
+              <div class="meta">{{ i.decision === 'approve' ? '✓ approved' : i.decision === 'deny' ? '✗ denied' : '⌛ not approved in time' }}@if (i.by && i.by !== 'local') { by {{ i.by }} }</div>
+            }
+          </div>
+        } }
         @case ('err') { <div class="msg bot err" [attr.data-i]="$index">{{ i.text }}</div> }
         @case ('meta') { <div class="meta">{{ i.text }}</div> }
         @case ('memory') {
@@ -169,7 +195,7 @@
             <details>
               <summary>→ <span class="mono">{{ i.name }}</span>
                 @if (i.purpose) { <span class="why" [class.derived]="i.derived" [title]="i.purpose">— {{ i.purpose }}</span> }
-                <span class="pend">{{ i.done ? (i.failed ? '✗ ' : '✓ ') + i.sec + 's' : '…' }}</span>
+                <span class="pend">{{ i.done ? (i.blocked ? '⛔ not run' : (i.failed ? '✗ ' : '✓ ') + i.sec + 's') : '…' }}</span>
               </summary>
               <div class="res mono">{{ i.args }}</div>
               @if (i.result !== undefined) { <div class="res mono">{{ i.result }}</div> }
@@ -217,6 +243,12 @@
     <textarea #input rows="1" [disabled]="busy()" autofocus
       placeholder="Type your request… (Enter = send, Shift+Enter = new line, 📎 / paste / drop to attach)"
       (input)="onInput($event)" (keydown)="onKey($event)" (paste)="onPaste($event)"></textarea>
+    <div class="modes" role="radiogroup" aria-label="Mode of the request">
+      @for (m of modes; track m.id) {
+        <button type="button" role="radio" class="mode m-{{ m.id }}" [class.on]="mode() === m.id" [attr.aria-checked]="mode() === m.id"
+          [disabled]="busy()" [title]="m.hint" (click)="setMode(m.id)">{{ m.icon }}<span class="lbl"> {{ m.label }}</span></button>
+      }
+    </div>
     @if (busy()) {
       <button type="button" class="stop" [disabled]="stopping()" (click)="stop()">⏹ Stop</button>
     } @else {
