@@ -17,6 +17,7 @@ services:
     depends_on:
       - redis
       - lldap
+      - searxng
     volumes:
       # Docker-in-Docker (socket mode): MCP containers run on the host daemon.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -24,6 +25,19 @@ services:
       - infrachat-data:/app/data   # chat history
       - ./.env:/app/.env
       - ${HOME}/.ssh:/root/.ssh:ro
+
+  # Private metasearch engine for the model's web_search tool (turned on in Configuration › General › Internet).
+  # Not published on the host: only InfraChat talks to it, at http://searxng:8080.
+  searxng:
+    image: searxng/searxng:2026.11.29-254cb8159
+    container_name: infrachat-searxng
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me-set-SEARXNG_SECRET-in-env}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
 
   # Light LDAP server holding the user accounts. Not published on the host: only InfraChat talks to it.
   # Its web UI (account administration) is published on the host at LLDAP_UI_PORT (default 17171, not 17170,

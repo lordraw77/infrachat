@@ -46,6 +46,7 @@ import attachments
 import memory
 import hosts
 import reports
+import web
 import store
 
 HERE = Path(__file__).resolve().parent
@@ -804,6 +805,11 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
     if "linux" in domains or "proxmox" in domains:
         tools = tools + [HOST_TOOL]
     prompt = agent.build_system_prompt(domains, mode, gate=confirm_destructive)
+    internet = web.tools()   # web search, page reading, software versions: given whatever the routing, when turned on
+    if internet:
+        tools = tools + [{"type": "function", "function": {**t["function"], "parameters": agent.with_purpose(t["function"]["parameters"])[0]}}
+                         for t in internet]
+        prompt += "\n\n" + web.PROMPT
     turn = S.turns.get(session)
     user = turn.user if turn else current_user()
     if memory_enabled():
@@ -886,7 +892,12 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
                 args = json.loads(tc["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = {}
-            if fn == "host_history":
+            if fn in web.TOOL_NAMES:
+                args = args if isinstance(args, dict) else {}
+                why = str(args.get(agent.PURPOSE) or "").strip()
+                shown = {k: v for k, v in args.items() if k != agent.PURPOSE}
+                call = lambda: web.call_tool(fn, shown)  # noqa: E731
+            elif fn == "host_history":
                 args = args if isinstance(args, dict) else {}
                 why = str(args.get(agent.PURPOSE) or "").strip()
                 shown = {k: v for k, v in args.items() if k != agent.PURPOSE}
@@ -1259,6 +1270,25 @@ async def audit_list(request: Request):
     before = int(p["before"]) if p.get("before", "").isdigit() else None
     limit = int(p["limit"]) if p.get("limit", "").isdigit() else 100
     return await asyncio.to_thread(store.STORE.audit_query, _audit_filters(request), limit, before)
+
+
+@app.post("/api/web/test")
+async def web_test():
+    """Try the internet tools as they are configured: a search through SearXNG and a lookup on endoflife.date."""
+    def run() -> dict:
+        out: dict = {}
+        try:
+            res = web.search("postgresql release notes", 3)
+            out["search"] = {"ok": bool(res), "results": len(res), "first": res[0]["url"] if res else "", "url": web.searxng_url()}
+        except web.WebError as exc:
+            out["search"] = {"ok": False, "error": str(exc), "url": web.searxng_url()}
+        try:
+            v = web.versions("postgresql")
+            out["versions"] = {"ok": True, "latest": v["latest"]}
+        except web.WebError as exc:
+            out["versions"] = {"ok": False, "error": str(exc)}
+        return out
+    return await asyncio.to_thread(run)
 
 
 @app.get("/api/hosts")
@@ -1878,6 +1908,8 @@ def config_snapshot() -> dict:
                                 "chunk": os.getenv("INFRACHAT_MEMORY_CHUNK", "").strip(), "chunk_now": memory_chunk()},
                      "attach": {"chars": os.getenv("INFRACHAT_ATTACH_CHARS", "").strip(), "chars_now": attach_chars()},
                      "history": {"chars": os.getenv("INFRACHAT_HISTORY_CHARS", "").strip(), "chars_now": history_chars()},
+                     "web": {"search": web.search_enabled(), "versions": web.versions_enabled(),
+                             "searxng_url": os.getenv("INFRACHAT_SEARXNG_URL", "").strip(), "searxng_default": web.DEFAULT_SEARXNG},
                      "vision": {"provider": os.getenv("INFRACHAT_VISION_PROVIDER", ""),
                                 "model": os.getenv("INFRACHAT_VISION_MODEL", ""),
                                 "auto": "/".join(_safe_vision_choice())},
@@ -2113,6 +2145,14 @@ async def put_settings(request: Request):
             if len(model) > 200 or any(ch.isspace() for ch in model):
                 raise cfg.ConfigError("invalid memory model name")
             upd["INFRACHAT_MEMORY_MODEL"] = model or None
+        for key, var in (("web_search", "INFRACHAT_WEB_SEARCH"), ("software_versions", "INFRACHAT_SOFTWARE_VERSIONS")):
+            if key in b:
+                upd[var] = "1" if b[key] else "0"
+        if "searxng_url" in b:
+            url = str(b["searxng_url"] or "").strip().rstrip("/")
+            if url and (urlparse(url).scheme not in ("http", "https") or not urlparse(url).hostname):
+                raise cfg.ConfigError("the SearXNG URL must start with http:// or https://")
+            upd["INFRACHAT_SEARXNG_URL"] = url or None
         if "memory_embed_model" in b:
             model = str(b["memory_embed_model"] or "").strip()
             if len(model) > 200 or any(ch.isspace() for ch in model):

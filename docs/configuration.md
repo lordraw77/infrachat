@@ -22,6 +22,7 @@ The page has five tabs.
 | **Long-term memory** | Learn facts about the infrastructure from the conversations and give the relevant ones to the model. See [Memory](memory.md). Variable: `INFRACHAT_MEMORY` (`1`/`0`). |
 | **Memory given to the model per request** | At most this many facts and characters of memory in each request (default `60` / `6000`). Raise for large infrastructures and big-context models. Variables: `INFRACHAT_MEMORY_FACTS` (`1`-`1000`), `INFRACHAT_MEMORY_CHARS` (`500`-`200000`). |
 | **Conversation read per extraction call** | Long chats are read by the memory extractor in pieces of this many characters. Empty = automatic (`8000` with Ollama, `24000` otherwise). Variable: `INFRACHAT_MEMORY_CHUNK`. |
+| **Internet for the model** | **Web search and reading pages** (`web_search`, `web_fetch`) through SearXNG — empty URL = the `searxng` service of `docker-compose.yml` — and **Software versions and end of life** (`software_versions`, from endoflife.date). Off by default: the search terms and the pages read leave your network. **Test the current settings** tries both. Variables: `INFRACHAT_WEB_SEARCH`, `INFRACHAT_SEARXNG_URL`, `INFRACHAT_SOFTWARE_VERSIONS` (`1`/`0`). See [the user guide](user-guide.md#looking-things-up-on-the-internet). |
 | **Conversation sent to the model per call** | Above this many characters the output of tools run for earlier requests is cut to its beginning and end, then the oldest requests are left out; the saved chat is unchanged. Empty = automatic (`40000` with Ollama, `300000` otherwise). Variable: `INFRACHAT_HISTORY_CHARS`. |
 | **Attached files: text given to the model per message** | Characters of attached files (logs, configs, PDF, Word) added to a message, shared among its files. Empty = automatic (`8000` with Ollama, `60000` otherwise). Variable: `INFRACHAT_ATTACH_CHARS`. |
 | **Allowed origins (reverse proxy)** | Browser origins accepted in addition to the one matching the `Host` header. See [Reverse proxy](reverse-proxy.md). Variable: `INFRACHAT_ALLOWED_ORIGINS`. |
@@ -141,6 +142,10 @@ Defaults are in parentheses.
 | `INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL` | Provider and model that extract facts (default: the chat ones) |
 | `INFRACHAT_VISION_PROVIDER`, `INFRACHAT_VISION_MODEL` | Model that reads attached images (empty = automatic, see *Models*) |
 | `INFRACHAT_ATTACH_CHARS` | Characters of attached files given to the model per message (`8000` with Ollama, `60000` otherwise) |
+| `INFRACHAT_WEB_SEARCH` | `1` gives the model `web_search` and `web_fetch` (`0`) |
+| `INFRACHAT_SEARXNG_URL` | SearXNG used by `web_search` (`http://searxng:8080`, the service of `docker-compose.yml`) |
+| `INFRACHAT_SOFTWARE_VERSIONS` | `1` gives the model `software_versions` (endoflife.date) (`0`) |
+| `SEARXNG_SECRET` | Secret key of the bundled SearXNG (set a long random string) |
 | `INFRACHAT_HISTORY_CHARS` | Characters of conversation sent to the chat model per call (`40000` with Ollama, `300000` otherwise) |
 | `INFRACHAT_MEMORY_EMBED_MODEL` | Embedding model on the memory provider that matches recipes and documents by meaning (empty = words only; also in *Models*) |
 | `INFRACHAT_MEMORY_EMBED_MIN` | Similarity (0-1) above which a recipe or document matches (`0.6`) |

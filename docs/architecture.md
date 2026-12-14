@@ -15,6 +15,7 @@ Browser (Angular)  --HTTP/SSE-->  server.py (FastAPI)  ---->  mcp_agent.py (rout
 | `mcp_agent.py` | The agent core, usable on its own as a CLI: provider clients, the MCP stdio client, the tool registry, the router, the system prompt. |
 | `memory.py` | The long-term [memory](memory.md): facts and entities (graph), recipes, documents, the background extractor and the memory tools of the chat model. |
 | `hosts.py` | Per-host history from the audit trail: the hosts each tool call acted on, change detection, the `host_history` tool. |
+| `web.py` | Internet for the model: `web_search` (SearXNG), `web_fetch` (public pages as text, local network refused), `software_versions` (endoflife.date). |
 | `reports.py` | Incident / change report of a chat: the request to the model and the tool-call timeline. |
 | `attachments.py` | Files and images attached to a message: text extraction (text, PDF, Word) and image reading with a vision model. |
 | `config_store.py` | Reads and writes `.env` in place, preserving comments and order. |

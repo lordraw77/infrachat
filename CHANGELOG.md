@@ -4,6 +4,15 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-14
+
+### Added
+- **Internet for the model** (opt-in, *Configuration › General › Internet*). Three tools: **web_search** (through SearXNG), **web_fetch** (a public page, text file, JSON or PDF as text, about 12 000 characters at a time; local-network addresses refused, also after a redirect; at most 3 MB) and **software_versions** (latest version, release cycles, support and end-of-life dates of ~490 products from endoflife.date: postgresql, debian, proxmox-ve, rhel, nginx, kubernetes…, with common aliases and suggestions for unknown names). They are given to the model whatever the routing, also in plan mode, and ask mode does not stop for them. The system prompt asks to use them for anything that changes over time and to cite sources. **Test the current settings** tries both. Variables `INFRACHAT_WEB_SEARCH`, `INFRACHAT_SEARXNG_URL`, `INFRACHAT_SOFTWARE_VERSIONS`; `POST /api/web/test`.
+- **Bundled SearXNG**: a `searxng` service in `docker-compose.yml` (pinned image, not published on the host, JSON format enabled, no limiter, capabilities dropped) configured by `searxng/settings.yml`; set `SEARXNG_SECRET` in `.env`.
+
+### Upgrade notes
+- `docker compose up -d` now also starts `infrachat-searxng`. Set `SEARXNG_SECRET` in `.env` (e.g. `openssl rand -hex 32`); with the image from Docker Hub, take `searxng/settings.yml` from the repository. Behind a corporate proxy, set `outgoing.proxies` in `searxng/settings.yml` and `HTTPS_PROXY` for InfraChat. The internet tools stay off until turned on in *Configuration › General*.
+
 ## [1.13.1] - 2026-12-14
 
 ### Changed

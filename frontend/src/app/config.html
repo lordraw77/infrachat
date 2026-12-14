@@ -374,6 +374,31 @@
           directly on its own address and port.</p>
       </div>
       <div class="field">
+        <label>Internet for the model</label>
+        <label class="check"><input type="checkbox" [(ngModel)]="settings.web_search"> Web search and reading pages
+          <span class="meta mono">(web_search, web_fetch)</span></label>
+        <div class="row" style="margin:4px 0 0 22px">
+          <span class="meta">SearXNG</span>
+          <input [(ngModel)]="settings.searxng_url" [placeholder]="c.settings.web.searxng_default + ' (the searxng service of docker-compose.yml)'"
+            aria-label="SearXNG URL" style="flex:1;min-width:260px">
+        </div>
+        <label class="check"><input type="checkbox" [(ngModel)]="settings.software_versions"> Software versions and end of life
+          <span class="meta mono">(software_versions, from endoflife.date)</span></label>
+        <p class="meta">The model can look up current information: latest versions and release notes, documentation,
+          known issues and CVEs (<i>"aggiorna all'ultima versione di PostgreSQL"</i>). Searches go through your own SearXNG
+          (empty = the <span class="mono">searxng</span> service of docker-compose.yml), which asks the public search engines;
+          pages are read directly (through the proxy in HTTP_PROXY / HTTPS_PROXY when set) and addresses of the local network
+          are refused. The search terms and the pages read leave your network: off by default.</p>
+        <div class="row">
+          <button type="button" class="mini" (click)="testWeb()">Test the current settings</button>
+          @if (webTest(); as t) {
+            @if (t.search; as s) { <span class="meta" [class.err]="!s.ok">search: {{ s.ok ? '✓ ' + s.results + ' results (' + s.first + ')' : '✗ ' + s.error }}</span> }
+            @if (t.versions; as v) { <span class="meta" [class.err]="!v.ok">versions: {{ v.ok ? '✓ PostgreSQL ' + v.latest : '✗ ' + v.error }}</span> }
+          }
+        </div>
+        <p class="meta">The test uses the saved settings: save first.</p>
+      </div>
+      <div class="field">
         <label class="check"><input type="checkbox" [(ngModel)]="settings.memory_enabled"> Long-term memory</label>
         <p class="meta">InfraChat learns durable facts about your infrastructure (IPs, DNS, proxies, roles, services,
           config paths…) from the conversations, and gives the relevant ones to the model in every request. At

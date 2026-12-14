@@ -92,7 +92,7 @@ export class ConfigPage {
   authForm = { enabled: true, url: '', base_dn: '', users_dn: '', bind_dn: '', bind_password: '', flavor: 'lldap', lldap_url: '',
     registration: true, session_minutes: '720' };
   settings = { max_tool_rounds: '', llm_timeout: '', allowed_origins: '', streaming: true, router_heuristic: true,
-    cache_enabled: true, cache_ttl: '', redis_url: '', memory_enabled: true, memory_provider: '', memory_model: '', memory_embed_model: '', memory_facts: '', memory_chars: '', memory_chunk: '', attach_chars: '', history_chars: '', vision_provider: '', vision_model: '' };
+    cache_enabled: true, cache_ttl: '', redis_url: '', memory_enabled: true, memory_provider: '', memory_model: '', memory_embed_model: '', memory_facts: '', memory_chars: '', memory_chunk: '', attach_chars: '', history_chars: '', web_search: false, software_versions: false, searxng_url: '', vision_provider: '', vision_model: '' };
 
   chat = { provider: '', model: '' };
   private models = signal<Record<string, string[]>>({});
@@ -197,6 +197,7 @@ export class ConfigPage {
       memory_enabled: c.settings.memory.enabled, memory_provider: c.settings.memory.provider, memory_model: c.settings.memory.model, memory_embed_model: c.settings.memory.embed_model,
       memory_facts: String(c.settings.memory.facts), memory_chars: String(c.settings.memory.chars),
       memory_chunk: c.settings.memory.chunk, attach_chars: c.settings.attach.chars, history_chars: c.settings.history.chars,
+      web_search: c.settings.web.search, software_versions: c.settings.web.versions, searxng_url: c.settings.web.searxng_url,
       vision_provider: c.settings.vision.provider, vision_model: c.settings.vision.model };
     if (this.chat.provider) {
       this.loadModels(c.settings.memory.provider || this.chat.provider);
@@ -242,6 +243,13 @@ export class ConfigPage {
     const body: Record<string, unknown> = { ...this.pve };
     if (clear) body['clear_' + clear] = true;
     this.run('Proxmox host saved, MCP restarted', () => this.api.cfg('PUT', '/proxmox', body));
+  }
+
+  webTest = signal<{ search?: { ok: boolean; results?: number; first?: string; error?: string; url: string };
+                    versions?: { ok: boolean; latest?: string; error?: string } } | null>(null);
+  async testWeb() {
+    this.webTest.set(null);
+    try { this.webTest.set(await this.api.webTest()); } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
   }
 
   saveSettings() {

@@ -43,6 +43,15 @@ The mode you pick is remembered; the request shows it next to your message (📋
 
 **Destructive actions** are those that delete VMs, containers, disks, files or backups, roll back snapshots, stop or reboot machines and services, kill processes, remove packages or users, or change firewall and network settings. They are recognised from the tool and the command, and shown with a red **⚠ Destructive action** card.
 
+## Looking things up on the internet
+
+When *Internet for the model* is on (*Configuration › General*), the model can look up current information instead of relying on what it remembers:
+
+- *Aggiorna PostgreSQL su db-01 all'ultima versione*: it checks the latest version and the supported releases (**software_versions**, from endoflife.date), reads the release notes and the upgrade notes (**web_search**, **web_fetch**), then upgrades.
+- *Is Debian 11 still supported?*, *What changed in Proxmox VE 9?*, *Is there a known bug for this nginx error?*
+
+The tool calls show what was searched and which pages were read, and the answer cites its sources. Searches go through InfraChat's own SearXNG (the `searxng` service of the compose file, not reachable from outside); pages are read directly and only from public sites, never from your local network. These tools also work in **plan** mode, and **ask** mode does not stop for them: they do not touch your servers.
+
 ## Browser notifications
 
 When a request finishes, fails, is stopped or waits for your approval while you are on another tab, window or chat, the browser shows a notification; click it to open the chat. The browser asks for permission the first time you send a request. Turn it off, or test it, in *Configuration › My preferences*.

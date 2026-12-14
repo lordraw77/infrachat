@@ -1,0 +1,29 @@
+# SearXNG used by InfraChat's web_search tool (Configuration › General › Internet).
+# Only InfraChat talks to it: the port is not published on the host.
+use_default_settings:
+  engines:
+    # not useful here (maps, Tor search engines)
+    remove:
+      - openstreetmap
+      - torch
+      - ahmia
+
+general:
+  instance_name: "InfraChat search"
+  # required by the Wikipedia / Wikidata engines (their policy for automated clients)
+  contact_url: "https://github.com/lordraw77/infrachat"
+
+search:
+  safe_search: 0
+  # json is what InfraChat reads; html keeps the web UI usable for debugging inside the network
+  formats:
+    - html
+    - json
+
+server:
+  # Overwritten by ${SEARXNG_SECRET} (docker-compose.yml): set SEARXNG_SECRET in .env
+  secret_key: "set-SEARXNG_SECRET-in-.env"
+  # no rate limiting: a single internal client, and no Valkey/Redis is needed
+  limiter: false
+  image_proxy: false
+  public_instance: false

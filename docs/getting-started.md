@@ -25,7 +25,7 @@
          INFRACHAT_REDIS_URL: ${INFRACHAT_REDIS_URL:-redis://redis:6379/0}
          INFRACHAT_LDAP_URL: ${INFRACHAT_LDAP_URL:-ldap://lldap:3890}
          INFRACHAT_LDAP_BASE_DN: ${INFRACHAT_LDAP_BASE_DN:-dc=infrachat,dc=local}
-       depends_on: [redis, lldap]
+       depends_on: [redis, lldap, searxng]
        volumes:
          # InfraChat starts the MCP servers as sibling containers on the host's Docker daemon
          - /var/run/docker.sock:/var/run/docker.sock
@@ -44,6 +44,17 @@
          LLDAP_LDAP_USER_PASS: ${INFRACHAT_LDAP_BIND_PASSWORD:?set it in .env}
        volumes:
          - lldap-data:/data
+
+     searxng:                                # private web search for the model (optional: Configuration › General › Internet)
+       image: searxng/searxng:2026.11.29-254cb8159
+       container_name: infrachat-searxng
+       restart: unless-stopped
+       environment:
+         SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me}
+       volumes:
+         - ./searxng/settings.yml:/etc/searxng/settings.yml:ro   # from the repository: enables the JSON format
+       cap_drop: [ALL]
+       cap_add: [CHOWN, SETGID, SETUID]
 
      redis:                                  # cache for routing decisions and the model list
        image: redis:7.4-alpine
