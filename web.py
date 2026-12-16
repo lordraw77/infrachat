@@ -15,6 +15,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import time
 from html.parser import HTMLParser
 from typing import Any, Optional
@@ -52,6 +53,26 @@ def searxng_url() -> str:
     return (os.getenv("INFRACHAT_SEARXNG_URL", "").strip() or DEFAULT_SEARXNG).rstrip("/")
 
 
+def web_proxy() -> str:
+    """Proxy for the internet tools only (INFRACHAT_WEB_PROXY): Ollama, Proxmox and the other internal services never
+    use it. Empty: HTTP(S)_PROXY of the environment, as for any program."""
+    return os.getenv("INFRACHAT_WEB_PROXY", "").strip()
+
+
+def _internet(**kw: Any) -> httpx.Client:
+    """An HTTP client for the internet (pages, endoflife.date): through INFRACHAT_WEB_PROXY when set, trusting
+    INFRACHAT_WEB_CA_BUNDLE when set (the CA of a proxy that inspects TLS), else certifi / SSL_CERT_FILE."""
+    proxy, ca = web_proxy(), os.getenv("INFRACHAT_WEB_CA_BUNDLE", "").strip()
+    verify: Any = True
+    if ca:
+        try:
+            verify = ssl.create_default_context(cafile=ca)
+        except (OSError, ssl.SSLError) as exc:
+            raise WebError(f"cannot load the CA bundle {ca}: {exc}") from exc
+    return httpx.Client(proxy=proxy or None, trust_env=not proxy, verify=verify,
+                        headers={"User-Agent": USER_AGENT, **kw.pop("headers", {})}, **kw)
+
+
 def _cached(key: str, fn):
     hit = _CACHE.get(key)
     if hit and time.time() - hit[0] < CACHE_TTL:
@@ -65,8 +86,9 @@ def _cached(key: str, fn):
 
 
 # ── search ────────────────────────────────────────────────────────────────────
-def search(query: str, max_results: int = 8, time_range: str = "") -> list[dict]:
-    """Results of the SearXNG instance: [{title, url, snippet, engine, published}]."""
+def search(query: str, max_results: int = 8, time_range: str = "", info: Optional[dict] = None) -> list[dict]:
+    """Results of the SearXNG instance: [{title, url, snippet, engine, published}]. `info` receives the engines that
+    did not answer, with SearXNG's reason ({"unresponsive": [[engine, reason], ...]})."""
     query = re.sub(r"\s+", " ", str(query or "")).strip()[:300]
     if not query:
         raise WebError("the query is empty")
@@ -96,6 +118,9 @@ def search(query: str, max_results: int = 8, time_range: str = "") -> list[dict]
                     "engine": str(x.get("engine") or ""), "published": str(x.get("publishedDate") or "")[:10]})
         if len(out) >= max(1, min(int(max_results or 8), 20)):
             break
+    if info is not None:
+        info["unresponsive"] = [[str(e[0]), str(e[1])] for e in data.get("unresponsive_engines") or []
+                                if isinstance(e, (list, tuple)) and len(e) >= 2][:12]
     return out
 
 
@@ -115,7 +140,7 @@ def _public_host(host: str) -> None:
         try:
             addrs = [ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)]
         except socket.gaierror as exc:
-            if os.getenv("HTTPS_PROXY") or os.getenv("https_proxy") or os.getenv("HTTP_PROXY") or os.getenv("http_proxy"):
+            if web_proxy() or os.getenv("HTTPS_PROXY") or os.getenv("https_proxy") or os.getenv("HTTP_PROXY") or os.getenv("http_proxy"):
                 return   # resolved by the proxy
             raise WebError(f"cannot resolve {host}") from exc
     for a in addrs:
@@ -194,8 +219,8 @@ def _download(url: str) -> tuple[str, str, bytes]:
             raise WebError("only http:// and https:// addresses can be read")
         _public_host(u.hostname)
         try:
-            with httpx.Client(timeout=25, follow_redirects=False, headers={"User-Agent": USER_AGENT,
-                              "Accept": "text/html,text/plain,application/json,application/pdf;q=0.9,*/*;q=0.5"}) as c:
+            with _internet(timeout=25, follow_redirects=False,
+                           headers={"Accept": "text/html,text/plain,application/json,application/pdf;q=0.9,*/*;q=0.5"}) as c:
                 with c.stream("GET", url) as r:
                     if r.is_redirect and r.headers.get("location"):
                         url = urljoin(url, r.headers["location"])
@@ -209,7 +234,7 @@ def _download(url: str) -> tuple[str, str, bytes]:
                             break
                     return str(r.url), r.headers.get("content-type", "").split(";")[0].strip().lower(), bytes(body[:MAX_BYTES])
         except httpx.HTTPError as exc:
-            raise WebError(f"cannot read {u.hostname}: {type(exc).__name__}") from exc
+            raise WebError(f"cannot read {u.hostname}: {type(exc).__name__}: {exc}") from exc
     raise WebError("too many redirects")
 
 
@@ -249,10 +274,11 @@ def _products() -> list[str]:
 
 def _get_json(url: str) -> Any:
     try:
-        with httpx.Client(timeout=20, headers={"User-Agent": USER_AGENT}) as c:
+        with _internet(timeout=20) as c:
             r = c.get(url)
     except httpx.HTTPError as exc:
-        raise WebError(f"endoflife.date is not reachable: {type(exc).__name__}") from exc
+        raise WebError(f"endoflife.date is not reachable{' through ' + web_proxy() if web_proxy() else ''}: "
+                       f"{type(exc).__name__}: {exc}") from exc
     if r.status_code == 404:
         return None
     if r.status_code != 200:
@@ -342,9 +368,11 @@ def tools() -> list[dict]:
 def call_tool(name: str, args: dict) -> str:
     try:
         if name == "web_search" and search_enabled():
-            res = search(str(args.get("query", "")), int(args.get("max_results") or 8), str(args.get("time_range") or ""))
-            return json.dumps({"query": args.get("query"), "results": res,
-                               "note": "" if res else "no results: try other words"}, ensure_ascii=False)
+            info: dict = {}
+            res = search(str(args.get("query", "")), int(args.get("max_results") or 8), str(args.get("time_range") or ""), info)
+            note = "" if res else ("no results: the search engines did not answer (" + "; ".join(
+                f"{e}: {r}" for e, r in info.get("unresponsive", [])) + ")" if info.get("unresponsive") else "no results: try other words")
+            return json.dumps({"query": args.get("query"), "results": res, "note": note}, ensure_ascii=False)
         if name == "web_fetch" and search_enabled():
             return json.dumps(fetch(str(args.get("url", "")), int(args.get("start") or 0)), ensure_ascii=False)
         if name == "software_versions" and versions_enabled():

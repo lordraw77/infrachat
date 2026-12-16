@@ -4,6 +4,14 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.14.1] - 2026-12-16
+
+### Added
+- **Proxy and CA for the internet tools only**: *Proxy for the internet tools* and *CA bundle* in *Configuration › General › Internet* (`INFRACHAT_WEB_PROXY`, `INFRACHAT_WEB_CA_BUNDLE`) are used by `web_fetch` and `software_versions` and by nothing else, so Ollama, Proxmox and the SSH servers never go through the corporate proxy; the CA bundle lets them work behind a proxy that inspects TLS (by default the certifi bundle is used, not the system one). The test button says through which proxy endoflife.date was reached; errors now include the reason (proxy, certificate). *Internet behind a corporate proxy* in the configuration guide, with the SearXNG side (`outgoing.proxies`).
+
+### Fixed
+- **Test the current settings** showed `search: ✗ undefined` when SearXNG answered without results: it now says that SearXNG could not reach its search engines, lists them with SearXNG's reason (timeout, HTTP error…) and points to `outgoing.proxies`; `web_search` gives the model the same explanation instead of "try other words".
+
 ## [1.14.0] - 2026-12-14
 
 ### Added

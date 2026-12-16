@@ -126,10 +126,54 @@ def test_settings_and_test_endpoint(sv, monkeypatch):
     c = TestClient(sv.app)
     r = c.put("/api/config/settings", json={"web_search": True, "software_versions": True, "searxng_url": "http://search.lan:8080/"})
     w = r.json()["settings"]["web"]
-    assert w == {"search": True, "versions": True, "searxng_url": "http://search.lan:8080", "searxng_default": web.DEFAULT_SEARXNG}
+    assert w == {"search": True, "versions": True, "searxng_url": "http://search.lan:8080", "searxng_default": web.DEFAULT_SEARXNG,
+                 "proxy": "", "ca_bundle": ""}
     assert c.put("/api/config/settings", json={"searxng_url": "gopher://x"}).status_code == 400
-    monkeypatch.setattr(web, "search", lambda *a: [{"url": "https://www.postgresql.org/"}])
+    monkeypatch.setattr(web, "search", lambda *a, **k: [{"url": "https://www.postgresql.org/"}])
     monkeypatch.setattr(web, "versions", lambda p: {"latest": "19.0"})
     t = c.post("/api/web/test").json()
-    assert t["search"]["ok"] and t["versions"] == {"ok": True, "latest": "19.0"}
+    assert t["search"]["ok"] and t["versions"] == {"ok": True, "latest": "19.0", "via": "direct"}
     c.put("/api/config/settings", json={"web_search": False, "software_versions": False, "searxng_url": ""})
+
+
+def test_dedicated_proxy_and_ca(on, monkeypatch, tmp_path):
+    made = {}
+    real = httpx.Client
+
+    def spy(**kw):
+        made.update(kw)
+        return real(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=[{"cycle": "19", "latest": "19.0", "eol": False}])), **{k: v for k, v in kw.items() if k not in ("proxy",)})
+    monkeypatch.setattr(web.httpx, "Client", spy)
+    monkeypatch.setenv("INFRACHAT_WEB_PROXY", "http://proxy.corp:8080")
+    monkeypatch.setenv("HTTP_PROXY", "http://other:3128")
+    assert web.versions("postgresql")["latest"] == "19.0"
+    assert made["proxy"] == "http://proxy.corp:8080" and made["trust_env"] is False   # the environment proxy is ignored
+    monkeypatch.setenv("INFRACHAT_WEB_CA_BUNDLE", str(tmp_path / "missing.pem"))
+    web._CACHE.clear()
+    assert "cannot load the CA bundle" in json.loads(web.call_tool("software_versions", {"product": "postgresql"}))["error"]
+    monkeypatch.delenv("INFRACHAT_WEB_PROXY")
+    monkeypatch.delenv("INFRACHAT_WEB_CA_BUNDLE")
+    web._CACHE.clear()
+    web.versions("postgresql")
+    assert made["proxy"] is None and made["trust_env"] is True                         # default: like any program
+
+
+def test_proxy_settings_are_validated(sv, tmp_path):
+    c = TestClient(sv.app)
+    ca = tmp_path / "ca.pem"
+    ca.write_text("x")
+    w = c.put("/api/config/settings", json={"web_proxy": "http://proxy.corp:8080", "web_ca_bundle": str(ca)}).json()["settings"]["web"]
+    assert w["proxy"] == "http://proxy.corp:8080" and w["ca_bundle"] == str(ca)
+    assert c.put("/api/config/settings", json={"web_proxy": "proxy:8080"}).status_code == 400
+    assert c.put("/api/config/settings", json={"web_ca_bundle": "/nope/ca.pem"}).status_code == 400
+    c.put("/api/config/settings", json={"web_proxy": "", "web_ca_bundle": ""})
+
+
+def test_no_results_because_the_engines_did_not_answer(sv, on, monkeypatch):
+    _client_with(lambda req: httpx.Response(200, json={"results": [], "unresponsive_engines": [
+        ["duckduckgo", "timeout"], ["google", "HTTP error"]]}), monkeypatch)
+    r = json.loads(web.call_tool("web_search", {"query": "postgresql"}))
+    assert "duckduckgo: timeout" in r["note"]
+    monkeypatch.setattr(web, "versions", lambda p: {"latest": "19.0"})
+    t = TestClient(sv.app).post("/api/web/test").json()["search"]
+    assert t["ok"] is False and "outgoing.proxies" in t["error"] and t["unresponsive"][0] == ["duckduckgo", "timeout"]

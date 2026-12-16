@@ -40,7 +40,7 @@ export interface Config {
       default_facts: number; default_chars: number; chunk: string; chunk_now: number };
     attach: { chars: string; chars_now: number };
     history: { chars: string; chars_now: number };
-    web: { search: boolean; versions: boolean; searxng_url: string; searxng_default: string };
+    web: { search: boolean; versions: boolean; searxng_url: string; searxng_default: string; proxy: string; ca_bundle: string };
     vision: { provider: string; model: string; auto: string };
     cache: { enabled: boolean; backend: 'memory' | 'redis'; entries: number; hits: number; misses: number; ttl: number; error: string; redis_url: string } };
   servers: ServerCfg[];
@@ -251,7 +251,7 @@ export class ApiService {
   getChat = (id: string) =>
     this.json<{ id: string; title: string; events: [string, unknown][]; running: boolean; live: string }>('/api/chats/' + id);
   webTest = () => this.send<{ search?: { ok: boolean; results?: number; first?: string; error?: string; url: string };
-                               versions?: { ok: boolean; latest?: string; error?: string } }>('POST', '/api/web/test');
+                               versions?: { ok: boolean; latest?: string; error?: string; via?: string } }>('POST', '/api/web/test');
   approve = (sid: string, id: string, decision: 'approve' | 'deny' | 'approve_all') =>
     this.send<{ ok: boolean }>('POST', `/api/chats/${sid}/approval`, { id, decision });
   prefs = () => this.json<{ prefs: Prefs; defaults: Prefs }>('/api/prefs');

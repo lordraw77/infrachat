@@ -1278,13 +1278,21 @@ async def web_test():
     def run() -> dict:
         out: dict = {}
         try:
-            res = web.search("postgresql release notes", 3)
-            out["search"] = {"ok": bool(res), "results": len(res), "first": res[0]["url"] if res else "", "url": web.searxng_url()}
+            info: dict = {}
+            res = web.search("postgresql release notes", 3, info=info)
+            out["search"] = {"ok": bool(res), "results": len(res), "first": res[0]["url"] if res else "", "url": web.searxng_url(),
+                             "unresponsive": info.get("unresponsive", [])}
+            if not res:
+                out["search"]["error"] = (
+                    "SearXNG answered but found nothing: its search engines did not respond ("
+                    + ("; ".join(f"{e}: {r}" for e, r in info["unresponsive"]) if info.get("unresponsive") else "no reason given")
+                    + "). SearXNG cannot reach the internet: set outgoing.proxies in its settings.yml, and check its CA bundle.")
         except web.WebError as exc:
             out["search"] = {"ok": False, "error": str(exc), "url": web.searxng_url()}
         try:
+            web._CACHE.pop("eol:postgresql", None)   # really go out: the test checks the proxy and the CA
             v = web.versions("postgresql")
-            out["versions"] = {"ok": True, "latest": v["latest"]}
+            out["versions"] = {"ok": True, "latest": v["latest"], "via": web.web_proxy() or "direct"}
         except web.WebError as exc:
             out["versions"] = {"ok": False, "error": str(exc)}
         return out
@@ -1909,7 +1917,8 @@ def config_snapshot() -> dict:
                      "attach": {"chars": os.getenv("INFRACHAT_ATTACH_CHARS", "").strip(), "chars_now": attach_chars()},
                      "history": {"chars": os.getenv("INFRACHAT_HISTORY_CHARS", "").strip(), "chars_now": history_chars()},
                      "web": {"search": web.search_enabled(), "versions": web.versions_enabled(),
-                             "searxng_url": os.getenv("INFRACHAT_SEARXNG_URL", "").strip(), "searxng_default": web.DEFAULT_SEARXNG},
+                             "searxng_url": os.getenv("INFRACHAT_SEARXNG_URL", "").strip(), "searxng_default": web.DEFAULT_SEARXNG,
+                             "proxy": web.web_proxy(), "ca_bundle": os.getenv("INFRACHAT_WEB_CA_BUNDLE", "").strip()},
                      "vision": {"provider": os.getenv("INFRACHAT_VISION_PROVIDER", ""),
                                 "model": os.getenv("INFRACHAT_VISION_MODEL", ""),
                                 "auto": "/".join(_safe_vision_choice())},
@@ -2153,6 +2162,16 @@ async def put_settings(request: Request):
             if url and (urlparse(url).scheme not in ("http", "https") or not urlparse(url).hostname):
                 raise cfg.ConfigError("the SearXNG URL must start with http:// or https://")
             upd["INFRACHAT_SEARXNG_URL"] = url or None
+        if "web_proxy" in b:
+            px = str(b["web_proxy"] or "").strip()
+            if px and (urlparse(px).scheme not in ("http", "https") or not urlparse(px).hostname):
+                raise cfg.ConfigError("the proxy must be like http://proxy.example.com:8080")
+            upd["INFRACHAT_WEB_PROXY"] = px or None
+        if "web_ca_bundle" in b:
+            ca = str(b["web_ca_bundle"] or "").strip()
+            if ca and not os.path.isfile(ca):
+                raise cfg.ConfigError(f"CA bundle not found in the container: {ca} (mount it in docker-compose.yml)")
+            upd["INFRACHAT_WEB_CA_BUNDLE"] = ca or None
         if "memory_embed_model" in b:
             model = str(b["memory_embed_model"] or "").strip()
             if len(model) > 200 or any(ch.isspace() for ch in model):

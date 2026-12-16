@@ -382,6 +382,15 @@
           <input [(ngModel)]="settings.searxng_url" [placeholder]="c.settings.web.searxng_default + ' (the searxng service of docker-compose.yml)'"
             aria-label="SearXNG URL" style="flex:1;min-width:260px">
         </div>
+        <div class="grid" style="margin:6px 0 4px 22px">
+          <label>Proxy for the internet tools (optional)
+            <input [(ngModel)]="settings.web_proxy" placeholder="http://proxy.example.com:8080 — empty: HTTP(S)_PROXY or direct" aria-label="Proxy for the internet tools"></label>
+          <label>CA bundle (optional)
+            <input [(ngModel)]="settings.web_ca_bundle" placeholder="/etc/ssl/certs/ca-certificates.crt" aria-label="CA bundle"></label>
+        </div>
+        <p class="meta" style="margin-left:22px">Used only to read pages and endoflife.date: Ollama, Proxmox and your servers never go
+          through it. Behind a proxy that inspects TLS, set the CA bundle that contains its certificate (a file mounted in the
+          container). SearXNG has its own proxy setting: <span class="mono">outgoing.proxies</span> in its settings.yml.</p>
         <label class="check"><input type="checkbox" [(ngModel)]="settings.software_versions"> Software versions and end of life
           <span class="meta mono">(software_versions, from endoflife.date)</span></label>
         <p class="meta">The model can look up current information: latest versions and release notes, documentation,
@@ -392,8 +401,8 @@
         <div class="row">
           <button type="button" class="mini" (click)="testWeb()">Test the current settings</button>
           @if (webTest(); as t) {
-            @if (t.search; as s) { <span class="meta" [class.err]="!s.ok">search: {{ s.ok ? '✓ ' + s.results + ' results (' + s.first + ')' : '✗ ' + s.error }}</span> }
-            @if (t.versions; as v) { <span class="meta" [class.err]="!v.ok">versions: {{ v.ok ? '✓ PostgreSQL ' + v.latest : '✗ ' + v.error }}</span> }
+            @if (t.search; as s) { <span class="meta" [class.err]="!s.ok">search: {{ s.ok ? '✓ ' + s.results + ' results (' + s.first + ')' : '✗ ' + (s.error || 'no answer') }}</span> }
+            @if (t.versions; as v) { <span class="meta" [class.err]="!v.ok">internet: {{ v.ok ? '✓ endoflife.date says PostgreSQL ' + v.latest + ' (' + v.via + ')' : '✗ ' + (v.error || 'no answer') }}</span> }
           }
         </div>
         <p class="meta">The test uses the saved settings: save first.</p>

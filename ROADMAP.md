@@ -34,6 +34,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.14.1:** proxy and CA bundle dedicated to the internet tools; the internet test explains why a search found nothing.
 - **1.14.0:** internet for the model: web search through a bundled SearXNG, page reading, software versions and end of life (endoflife.date).
 - **1.13.1:** quieter plan / auto / ask selector; clear button in the search boxes.
 - **1.13.0:** chat modes plan / auto / ask, server-side approval of destructive actions (S1), browser notifications, per-user preferences.

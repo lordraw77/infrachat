@@ -144,6 +144,8 @@ Defaults are in parentheses.
 | `INFRACHAT_ATTACH_CHARS` | Characters of attached files given to the model per message (`8000` with Ollama, `60000` otherwise) |
 | `INFRACHAT_WEB_SEARCH` | `1` gives the model `web_search` and `web_fetch` (`0`) |
 | `INFRACHAT_SEARXNG_URL` | SearXNG used by `web_search` (`http://searxng:8080`, the service of `docker-compose.yml`) |
+| `INFRACHAT_WEB_PROXY` | Proxy used only by `web_fetch` and `software_versions` (empty: `HTTP(S)_PROXY` of the environment, or direct) |
+| `INFRACHAT_WEB_CA_BUNDLE` | CA bundle for those requests, e.g. the host's bundle mounted in the container, with the CA of a TLS-inspecting proxy |
 | `INFRACHAT_SOFTWARE_VERSIONS` | `1` gives the model `software_versions` (endoflife.date) (`0`) |
 | `SEARXNG_SECRET` | Secret key of the bundled SearXNG (set a long random string) |
 | `INFRACHAT_HISTORY_CHARS` | Characters of conversation sent to the chat model per call (`40000` with Ollama, `300000` otherwise) |
@@ -173,3 +175,20 @@ Settings of the signed-in user (without authentication, shared by everyone using
 | **Mode of new requests** | **📋 plan** (analysis and a report, nothing changed), **⚡ auto** (everything runs without asking), **✋ ask** (every command waits for approval). Also chosen next to *Send* for each request; the last one is remembered. See [the user guide](user-guide.md#plan-auto-and-ask). |
 | **Ask me to approve destructive actions** | Deleting, stopping, rebooting, rolling back, removing packages or users, firewall and network changes wait for ✓ Approve / ✗ Deny, in auto mode too. On by default. |
 | **Browser notification when a request ends** | A notification when a request finishes, fails, is stopped or waits for an approval while the page is not in view. Shows the browser permission, with *Allow notifications* and *Send a test*. On by default. |
+
+## Internet behind a corporate proxy
+
+The internet tools make two kinds of requests, configured separately:
+
+- **SearXNG** (`web_search`) goes out to the search engines with its own settings: set the proxy in `searxng/settings.yml` under `outgoing.proxies` (environment variables are not used for this), and the CA with `outgoing.verify` or `SSL_CERT_FILE`.
+
+  ```yaml
+  outgoing:
+    proxies:
+      all://:
+        - http://proxy.example.com:8080
+  ```
+
+- **InfraChat** (`web_fetch`, `software_versions`) uses *Proxy for the internet tools* and *CA bundle* (`INFRACHAT_WEB_PROXY`, `INFRACHAT_WEB_CA_BUNDLE`). They apply only to those two tools: Ollama, Proxmox and the SSH servers never go through them. Prefer them to setting `HTTP_PROXY` / `HTTPS_PROXY` on the whole container: with those, every `http://` request (for example to Ollama) goes to the proxy, and `NO_PROXY` does not accept networks such as `10.0.0.0/8`, only names and single addresses.
+
+With `network_mode: host` the service name `searxng` cannot be resolved: publish SearXNG on `127.0.0.1` and set the SearXNG URL to it (for example `http://127.0.0.1:8888`). **Test the current settings** shows whether the search works and whether endoflife.date is reached, and through which proxy.
