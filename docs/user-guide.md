@@ -37,7 +37,7 @@ Requests you send often can be kept in the **📚 Prompts** library with variabl
 
 ![Filling in a saved prompt](assets/screenshots/prompt-fill.png)
 
-**📚 save as prompt** under a message you sent puts it in the library; **✨ Generate** on the 📚 page lets the model write one from a description. See [Prompts](prompts.md) for the syntax.
+**📚 save as prompt** under a message you sent puts it in the library; **✨ Generate** on the 📚 page lets the model write one from a description, and **🪄 Make generic** turns a request written for one host (its host name, addresses, sizes, users and passwords) into a template for any host, without the model: you choose value by value in a preview, then accept and save. See [Prompts](prompts.md) for the syntax.
 
 ## Plan, auto and ask
 

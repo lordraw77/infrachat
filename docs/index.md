@@ -17,7 +17,7 @@ You ask in plain language ("which VMs are stopped?", "check the disk of docker-0
 - **Everything configurable from the GUI**: providers, Proxmox credentials, SSH servers, limits. Changes are written to `.env`.
 - **Files and images**: attach logs, configs, PDF, Word files and screenshots to a message. See [User guide](user-guide.md#attaching-files-and-images).
 - **Long-term memory**: IPs, DNS, proxies, roles and services learned from the conversations (old ones included) and given to the model when a request mentions them, plus **recipes** the model writes and replays on other servers and reference **documents** such as a proxy's CA. See [Memory](memory.md).
-- **Prompt library**: requests you send often, with `[variables]` (required or optional, numbers, choices, SSH servers) filled in from a form; recalled with `/` in the chat, saved from a message, or written by the model from a description. See [Prompts](prompts.md).
+- **Prompt library**: requests you send often, with `[variables]` (required or optional, numbers, choices, SSH servers) filled in from a form; recalled with `/` in the chat, saved from a message, written by the model from a description, or made generic from a request that worked for one host (🪄, without the model). See [Prompts](prompts.md).
 - **Safety nets**: a cap on tool-call rounds per request, automatic restart of crashed MCP servers, a CSRF / DNS-rebinding guard.
 - **Light and dark themes**, chat history with search, copy as markdown, multi-architecture Docker image (`amd64`, `arm64`).
 

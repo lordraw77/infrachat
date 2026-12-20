@@ -14,7 +14,7 @@ Browser (Angular)  --HTTP/SSE-->  server.py (FastAPI)  ---->  mcp_agent.py (rout
 | `server.py` | FastAPI application: chat endpoint (Server-Sent Events), provider/model selection, configuration API, chat history on disk, serves the built frontend. |
 | `mcp_agent.py` | The agent core, usable on its own as a CLI: provider clients, the MCP stdio client, the tool registry, the router, the system prompt. |
 | `memory.py` | The long-term [memory](memory.md): facts and entities (graph), recipes, documents, the background extractor and the memory tools of the chat model. |
-| `prompts.py` | The [prompt library](prompts.md): the `[variable]` parser (required / optional, types, defaults), validation, rendering, the generator's request to the model and the example prompts. |
+| `prompts.py` | The [prompt library](prompts.md): the `[variable]` parser (required / optional, types, defaults), validation, rendering, 🪄 make generic (concrete values to variables, without the model), the generator's request to the model and the example prompts. |
 | `hosts.py` | Per-host history from the audit trail: the hosts each tool call acted on, change detection, the `host_history` tool. |
 | `web.py` | Internet for the model: `web_search` (SearXNG), `web_fetch` (public pages as text, local network refused), `software_versions` (endoflife.date). |
 | `reports.py` | Incident / change report of a chat: the request to the model and the tool-call timeline. |
@@ -102,6 +102,7 @@ All routes are under `/api`. Write requests need a matching `Origin` (see [Rever
 | `POST /prompts/render` | `{id, values}` (a saved prompt, counted as a use) or `{text, values}` → `{text, mode}`; missing or invalid values: `422` with `fields: {name: problem}` |
 | `GET /prompts/choices` | What `@server` and `@vm` variables offer: the SSH servers and the VMs / containers known to the memory |
 | `POST /prompts/generate` | `{goal}` or `{message}` → a prompt written by the chat model (not saved), with its `variables` and remaining `errors` |
+| `POST /prompts/generalize` | 🪄 Make generic, without the model: `{text, overrides: {id: {use, name, default}}, extra: [values]}` → `{text, candidates: [{id, name, value, type, kind, line, count, use, default, can_default, required, secret, note}], variables, errors, warnings}`; a password is masked in `value`; the `id` is stable for the same value. Nothing is stored or audited |
 | `POST /prompts/examples` | Add the example prompts not in the library yet (shared) |
 | `GET /prompts/export`, `POST /prompts/import` | Download the prompts you can see as JSON; add the prompts of such a file (`{added, skipped: [{name, reason}]}`) |
 

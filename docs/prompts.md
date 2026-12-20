@@ -41,7 +41,35 @@ While you type, the server reads the text and the editor shows:
 - the **warnings**: brackets that look like a variable but are kept as text;
 - the **variables** found, in order, with ● required / ○ optional, their kind and default. Give each one a **label** (shown in the form instead of the name) and a **help** text. The label and help follow the variable when you change the text; the rest always comes from the text.
 
-**✨ turn values into variables** asks the chat model to rewrite the text with variables in place of the concrete values (hosts, services, paths, numbers): useful to turn a request that worked into a template. Check the result before saving.
+**✨ turn values into variables** asks the chat model to rewrite the text with variables in place of the concrete values (hosts, services, paths, numbers): useful to turn a request that worked into a template. Check the result before saving. **🪄 make generic** does the same without the model (see below).
+
+## Making a request generic
+
+**🪄 Make generic** on the 📚 page (or **🪄 make generic** in the editor) turns a request written for one host into a template for any host, **without the model**: it works with every model, a local one too, and takes no time. Paste the request — *create a VM on node pve-02 named web-07, 8 GB of RAM, IP 192.168.10.17/24, user admin / password…* — and InfraChat finds its concrete values:
+
+| Found | Becomes |
+| --- | --- |
+| a value after a label on its own line: `- Node: pve-02`, `- Tags: web` | `[node=pve-02]`, `[tags=web]` (the name comes from the label, Italian or English) |
+| host name, IP address, MAC address | `[hostname]`, `[ip]`, `[mac]`: **required**, asked every time |
+| `192.168.10.17/24` | `[ip]/[prefix:number=24]`; a network (`10.10.0.0/21`) becomes `[network=…]`; a `/31` or `/32` is an address, not a network |
+| gateway, DNS | `[gateway=…]`, `[dns=…]` |
+| sizes and cores: `8 GB`, `50G`, `400gb`, `16 cores` | `[ram_gb:number=8]`, `[disk_gb:number=50]`, `[extra_disk_gb:number=400]`, `[cores:number=16]` (the unit stays in the text: `[disk_gb]G`) |
+| `user / password` lines in a list about users | `[user=admin] / [user_password]`; `root` stays as it is, `root / …` gives `[root_password]` (a different password on another line gives `[root_password2]`). A `password: …`, `passphrase: …` or `token=…` becomes a variable too, and so does any value that looks like a key or token. **A password is never kept as a default** and is masked in the list |
+| storage, bridge (`vmbr1v50`), image files (`.qcow2`, `.iso`, `.img`…), one of the SSH servers configured in InfraChat (by name or by address) | `[storage=…]`, `[bridge=…]`, `[image=…]`, `[host:@server=…]` |
+
+The same value written again further down becomes the same variable (`[hostname]`, `[user]`, `[disk_gb]G`). Code (`inline` and blocks) and the brackets already in the text are not touched; *yes*, *no*, `root`, `localhost` are not values. A size written twice in two units (*64 GB (65536 MB)*) is found but left as text, with a note: say in the prompt to convert it.
+
+![Making a request generic](assets/screenshots/prompt-generic.png)
+
+The list shows every value found, with its line and how it was recognised. For each one:
+
+- **use**: untick it to leave the value in the text;
+- **variable**: rename it (a letter, then letters, digits, `_ . -`; a name already used is refused with a note);
+- **default**: *kept* — the value is the default, so the variable is optional and a template for the same network needs only what changes; *asked* — the variable is required. Host names, addresses and passwords start as *asked*.
+
+A value that was not found (*16*, a service name) is added with **＋ make it a variable**: every occurrence becomes a variable (an occurrence that would cover code or an existing variable is skipped). The **preview** shows the prompt that will be saved, with the variables highlighted, its errors and warnings — a warning says when a password is still in the text: tick it again before saving. Give it a name, tags and a mode, then **✓ Accept and save**; **✎ open in editor** opens the result in the editor to add labels and help first. Opened from the editor, the prompt being edited is the one saved, with the labels and help already typed there. If the last analysis failed, nothing is saved: the message says why.
+
+The text you paste is sent to InfraChat only to be analysed: it is neither stored nor written in the audit trail (the saved prompt is, as every prompt). Remove the instructions that are about the conversion itself (*"turn these values into variables"*) before saving.
 
 ## Using a prompt
 

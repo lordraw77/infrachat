@@ -331,3 +331,10 @@ button.attach.on{border-color:var(--acc);color:var(--acc)}
 .pgen textarea{width:100%;box-sizing:border-box;font:inherit;font-size:13px;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:2px;padding:6px 8px;margin-top:4px}
 button.on{border-color:var(--acc);color:var(--acc)}
 .ptexthead{margin-bottom:-6px}
+.pgtable tr.off td{opacity:.55}
+.pgtable label.check{display:flex;flex-direction:row;align-items:center;gap:5px;white-space:nowrap}
+.pgtable td:first-child,.pgtable th:first-child{width:36px;text-align:center}
+.pgtable td:nth-child(2){word-break:break-all;max-width:260px}
+.pgpreview{max-height:320px;overflow:auto;white-space:pre-wrap}
+.pgpreview mark.pvar{background:color-mix(in srgb,var(--acc,#4c8dff) 22%,transparent);color:inherit;border-radius:2px;padding:0 1px}
+@media (max-width:640px){.pgtable th:nth-child(5),.pgtable td:nth-child(5){display:none}}

@@ -30,8 +30,10 @@ Square brackets that are not variables are left alone: `[ -f x ]` (no name right
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import unicodedata
 from typing import Any, Iterable, Optional
 
 MAX_TEXT = 20000
@@ -411,11 +413,14 @@ def prepare(body: dict, old: Optional[dict] = None, *, can_be_private: bool = Tr
     if mode not in MODES:
         raise ValueError(f"unknown mode '{mode}' (plan, auto or ask)")
     # "password=[pwd]" is the right way to write it: the variables are left out of the check
-    if looks_secret and looks_secret(name, description, _CANDIDATE.sub("", text)):
+    found_vars = variables(text)
+    # the defaults and the choices are left out of strip_variables: they are checked on their own
+    hidden = [v["default"] or "" for v in found_vars] + [c for v in found_vars for c in v.get("choices") or []]
+    if looks_secret and looks_secret(name, description, strip_variables(text), *hidden):
         raise ValueError("this looks like it contains a secret (password, token, private key): use a [variable] "
                          "instead and fill it in when the prompt is used")
     meta = body.get("variables") if isinstance(body.get("variables"), list) else old.get("variables") or []
-    found = merge_metadata(variables(text), meta)
+    found = merge_metadata(found_vars, meta)
     return {"key": slug(name), "name": name, "text": text, "description": description, "tags": tags, "mode": mode,
             "variables": found, "private": bool(field("private", True)) and can_be_private}
 
@@ -553,3 +558,292 @@ EXAMPLES = [
              "has a config test (nginx -t, apachectl configtest, sshd -t…), restart it, then verify it is active and "
              "listening. If it does not come back, show the last 50 lines of its log and stop."},
 ]
+
+
+# --------------------------------------------------------------------------- make generic
+
+# "Make generic" (🪄): the concrete values of a request that worked once (host name, IP addresses, sizes, users,
+# passwords, bridges, storage, images...) are found without the model and become [variables]. The user reviews them
+# one by one (keep, rename, keep the value as the default or not) before the template is saved.
+
+_IPV4 = re.compile(r"(?<![\w.])((?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d))"
+                   r"(?:/(3[0-2]|[12]?\d))?(?!\w|\.\d|/\d)")
+_MAC = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![\w:])")
+_SIZE = re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)?)(?:\s?(TB|GB|MB|TiB|GiB|MiB|tb|gb|mb)\b|([GMT])\b)")
+_COUNT = re.compile(r"(?<![\w.,])(\d+)\s?(cores?|vcpus?|cpus?|sockets?|core)\b", re.I)
+_IMAGE = re.compile(r"(?<![\w/.-])[\w.-]+\.(?:qcow2|img|iso|raw|vmdk|tar\.(?:gz|xz|zst))(?![\w-]|\.\w)")
+_BRIDGE = re.compile(r"(?<![\w.-])(?:vmbr\d+(?:v\d+)?|(?:bond|ens|enp|eno|eth)\d\w*)(?![\w-]|\.\w)")
+_USER_LINE = re.compile(r"^(?P<lead>[ \t]*(?:[-*+]|\d+[.)])?[ \t]*)(?P<user>[a-z_][\w.-]{0,31})[ \t]*/[ \t]*"
+                        r"(?P<pwd>[^\s,;]+)",
+                        re.M)
+_USER_CONTEXT = re.compile(r"user|utent|account|login|credenzial|credential", re.I)
+_SECRET_LABEL = re.compile(r"(?i)\b(password|passwd|passw|passphrase|pwd|secret|token|api[_-]?key|chiave)\b\s*[:=]\s*([^\s,;]+)")
+_LABEL_LINE = re.compile(r"^(?P<lead>[ \t]*(?:[-*+]|\d+[.)])?[ \t]*)(?P<label>[^\n:=\[\]]{1,40}?)[ \t]*[:=][ \t]*"
+                         r"(?P<value>[^\s\[\],;]+?)[ \t]*[,;.]?[ \t]*$", re.M)
+_KEYWORD = re.compile(r"(?i)\b(storage|bridge|nodo|node|pool|vlan|hostname|gateway|utente|user|template|dominio|domain)"
+                      r"\s+([\w][\w.-]*\w)")
+_NOT_VALUES = {"si", "sì", "no", "yes", "true", "false", "on", "off", "none", "nessuno", "nessuna", "root", "localhost",
+               "host", "default", "auto", "ok", "tutti", "all"}
+_IDENTITY = {"hostname", "name", "ip", "mac", "vmid", "fqdn"}
+_HINTS = [   # what a label or the words before a value say about it (Italian and English)
+    (re.compile(r"host.?name|nome.?host|fqdn", re.I), "hostname"),
+    (re.compile(r"gateway|\bgw\b", re.I), "gateway"),
+    (re.compile(r"\bdns|nameserver", re.I), "dns"),
+    (re.compile(r"\bnodo\b|\bnode\b", re.I), "node"),
+    (re.compile(r"vmid", re.I), "vmid"),
+    (re.compile(r"\bram\b|memor", re.I), "ram"),
+    (re.compile(r"disc|disk", re.I), "disk"),
+    (re.compile(r"\bcpu|core", re.I), "cores"),
+    (re.compile(r"storage|\bpool\b", re.I), "storage"),
+    (re.compile(r"bridge|vmbr|scheda di rete|\bnic\b|interfac", re.I), "bridge"),
+    (re.compile(r"vlan", re.I), "vlan"),
+    (re.compile(r"\btags?\b", re.I), "tags"),
+    (re.compile(r"\bip\b|indirizzo|address", re.I), "ip"),
+    (re.compile(r"immagine|image|\biso\b|template", re.I), "image"),
+    (re.compile(r"dominio|domain", re.I), "domain"),
+    (re.compile(r"utent|user", re.I), "user"),
+    (re.compile(r"\bmac\b", re.I), "mac"),
+    (re.compile(r"\bnome\b|\bname\b", re.I), "name"),
+]
+_EXTRA_WORDS = re.compile(r"aggiun|extra|second|addition|altro|other|secondar", re.I)
+_UNIT_FAMILY = {"tb": "T", "tib": "T", "t": "T", "gb": "G", "gib": "G", "g": "G", "mb": "M", "mib": "M", "m": "M"}
+MAX_EXTRA = 20
+
+
+def strip_variables(text: str) -> str:
+    """The text without its [variables] (and other bracketed parts): what the secret check reads."""
+    return _CANDIDATE.sub("", text or "")
+
+
+def _ascii_name(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    s = re.sub(r"[^A-Za-z0-9]+", "_", s).strip("_").lower()
+    s = re.sub(r"^[0-9_]+", "", s)
+    return s[:30].rstrip("_")
+
+
+def _hint(text: str, start: int, fallback: str) -> str:
+    """A variable name for the value at `start`, from the words just before it, else from the label of its line."""
+    line_start = text.rfind("\n", 0, start) + 1
+    before = text[line_start:start]
+    near = before[-30:]
+    label = before.split(":")[0] if ":" in before else ""
+    for source in (near, label):
+        best, at = "", -1
+        for rx, name in _HINTS:       # the closest word to the value wins: "Disk: 50 GB on storage X" -> storage
+            for m in rx.finditer(source):
+                if m.start() > at:
+                    best, at = name, m.start()
+        if best:
+            if best in ("disk", "bridge", "ip") and _EXTRA_WORDS.search(before):
+                return "extra_" + best
+            return best
+    return _ascii_name(label.strip(" -*+\t")) or fallback
+
+
+def _safe_default(v: str) -> bool:
+    return bool(v) and not any(c in v for c in "[]\n") and len(v) <= 200
+
+
+def generalize(text: str, *, servers: Iterable[str] = (), overrides: Optional[dict] = None,
+               extra: Iterable[str] = (), looks_secret=None) -> dict:
+    """Find the concrete values of `text` and turn them into [variables] (🪄 Make generic). No model is used.
+
+    `servers`: names and addresses of the configured SSH servers (a value equal to one becomes @server).
+    `overrides`: {candidate id: {"use": bool, "name": str, "default": bool}} chosen by the user in the preview.
+    `extra`: values the user picked by hand (every occurrence becomes a variable).
+    `looks_secret`: the secret check of the save (memory.looks_secret); a value it flags is treated as a password:
+    masked, never kept as a default (a default is not seen by the check once the prompt is saved).
+
+    Returns {"text": the template, "candidates": [...], "variables", "errors", "warnings"} (the parse of the
+    template). Each candidate: {id, name, value, type, kind, line, count, use, default, required, secret, note}; the
+    value of a password is masked. The id is stable for the same value, so the overrides survive a new analysis."""
+    text = (text or "").replace("\r\n", "\n")
+    if len(text) > MAX_TEXT:
+        raise ValueError(f"the text is longer than {MAX_TEXT} characters")
+    overrides = overrides if isinstance(overrides, dict) else {}
+    protected = _code_spans(text) + [(m.start(), m.end()) for m in _CANDIDATE.finditer(text)]
+    try:
+        reserved = {v["name"] for v in parse(text)["variables"]}
+    except Exception:  # noqa: BLE001 - only used to avoid a clash of names
+        reserved = set()
+    taken: list[tuple[int, int]] = []
+    groups: dict[tuple, dict] = {}
+    pwd_keys: dict[tuple[str, str], tuple] = {}   # (password name, value) -> group key: one variable per value
+
+    def free(a: int, b: int) -> bool:
+        return not any(x < b and a < y for x, y in taken) and not any(x < b and a < y for x, y in protected)
+
+    def add(key: tuple, a: int, b: int, value: str, hint: str, *, type_: str = "text", kind: str,
+            secret: bool = False, note: str = "") -> bool:
+        if not free(a, b):
+            return False
+        g = groups.get(key)
+        if g is None:
+            if len(groups) >= MAX_VARIABLES:
+                return False
+            g = groups[key] = {"key": key, "value": value, "hint": hint, "type": type_, "kind": kind,
+                               "secret": secret, "note": note, "spans": []}
+        g["spans"].append((a, b))
+        taken.append((a, b))
+        return True
+
+    # users and passwords: "root / s3cret" lines in a list about users
+    for m in _USER_LINE.finditer(text):
+        ctx = text[max(0, m.start() - 200):m.end()]      # the line and the ones just above it
+        if not _USER_CONTEXT.search(ctx):
+            continue
+        user, pwd = m.group("user"), m.group("pwd")
+        if user == "root":
+            pname = "root_password"
+        else:
+            add(("text", user), m.start("user"), m.end("user"), user, "user", kind="user")
+            pname = "user_password" if ("text", user) in groups and len(
+                [g for g in groups.values() if g["kind"] == "user"]) <= 1 else _ascii_name(user) + "_password"
+        key = pwd_keys.get((pname, pwd))
+        if key is None:
+            n = sum(1 for p, _ in pwd_keys if p == pname)
+            key = pwd_keys[(pname, pwd)] = ("secret", pname) if n == 0 else ("secret", pname, n)
+        add(key, m.start("pwd"), m.end("pwd"), pwd, pname, kind="password", secret=True)
+    for m in _SECRET_LABEL.finditer(text):
+        add(("secret", m.group(2)), m.start(2), m.end(2), m.group(2), "password", kind="password", secret=True)
+    for m in _MAC.finditer(text):
+        add(("text", m.group(0)), m.start(), m.end(), m.group(0), "mac", kind="MAC address")
+    # the configured SSH servers before the addresses: an IP that is a server becomes an @server variable
+    server_names = sorted({s for s in servers if s and len(s) >= 2}, key=len, reverse=True)
+    for s in server_names:
+        for m in re.finditer(r"(?<![\w.-])" + re.escape(s) + r"(?![\w-]|\.\w)", text):
+            add(("text", s), m.start(), m.end(), s, _hint(text, m.start(), "host"), type_="server", kind="SSH server")
+    for m in _IPV4.finditer(text):
+        ip, prefix = m.group(1), m.group(2)
+        if prefix is not None:
+            n = int(prefix)
+            host_bits = int.from_bytes(bytes(int(x) for x in ip.split(".")), "big") & ((1 << (32 - n)) - 1)
+            if n < 31 and host_bits == 0:      # a network: 10.10.0.0/21 (a /31 or /32 is a host address)
+                add(("text", m.group(0)), m.start(), m.end(), m.group(0), "network", kind="network")
+                continue
+            add(("prefix", prefix), m.start(2), m.end(2), prefix, "prefix", type_="number", kind="prefix length")
+        hint = _hint(text, m.start(), "ip")
+        add(("text", ip), m.start(1), m.end(1), ip, hint if hint in ("gateway", "dns", "extra_ip") else "ip",
+            kind="IP address")
+    for m in _IMAGE.finditer(text):
+        add(("text", m.group(0)), m.start(), m.end(), m.group(0), "image", kind="image file")
+    for m in _BRIDGE.finditer(text):
+        hint = _hint(text, m.start(), "bridge")
+        add(("text", m.group(0)), m.start(), m.end(), m.group(0), hint if hint in ("bridge", "extra_bridge") else "bridge",
+            kind="network bridge")
+    sizes: list[dict] = []
+    for m in _SIZE.finditer(text):
+        num, unit = m.group(1), (m.group(2) or m.group(3))
+        fam = _UNIT_FAMILY[unit.lower()]
+        hint = _hint(text, m.start(), "size")
+        hint = (hint if hint in ("ram", "disk", "extra_disk") else "size") + "_" + fam.lower() + "b"
+        if add(("size", num, fam), m.start(1), m.end(1), num, hint, type_="number", kind=f"size ({fam}B)"):
+            sizes.append({"num": num, "fam": fam, "line": _line_of(text, m.start())})
+    for m in _COUNT.finditer(text):
+        add(("count", m.group(1), "cores"), m.start(1), m.end(1), m.group(1), "cores", type_="number", kind="cores")
+    for m in _LABEL_LINE.finditer(text):
+        value, label = m.group("value"), m.group("label").strip()
+        if value.lower() in _NOT_VALUES or len(value) < 2 or label.lower().startswith(("http", "https")):
+            continue
+        if _NUMBER.match(value):
+            add(("count", value, label.lower()), m.start("value"), m.end("value"), value,
+                _hint(text, m.start("value"), "number"), type_="number", kind=f"“{label}”")
+        else:
+            add(("text", value), m.start("value"), m.end("value"), value, _hint(text, m.start("value"), "value"),
+                kind=f"“{label}”")
+    for m in _KEYWORD.finditer(text):
+        value = m.group(2)
+        if value.lower() in _NOT_VALUES or not re.search(r"[\d._-]", value):
+            continue
+        add(("text", value), m.start(2), m.end(2), value, _hint(text, m.start(2), "value"), kind=f"after “{m.group(1)}”")
+    for value in list(extra)[:MAX_EXTRA]:
+        value = str(value or "").strip()
+        if not value or len(value) > 200 or "\n" in value:
+            continue
+        for m in re.finditer(r"(?<![\w.-])" + re.escape(value) + r"(?![\w-]|\.\w)", text):
+            add(("text", value), m.start(), m.end(), value, _ascii_name(value) if not _NUMBER.match(value) else "number",
+                type_="number" if _NUMBER.match(value) else "text", kind="picked by you")
+    # the same value elsewhere is the same variable: hostname, user, storage written again further down
+    for g in list(groups.values()):
+        if g["key"][0] == "text" or g["secret"]:
+            v = g["value"]
+            for m in re.finditer(r"(?<![\w.-])" + re.escape(v) + r"(?![\w-]|\.\w)", text):
+                if g["secret"]:
+                    same = next((h for h in groups.values() if h["secret"] and h["value"] == v), g)
+                    if same is not g:
+                        continue
+                if free(m.start(), m.end()):
+                    g["spans"].append((m.start(), m.end()))
+                    taken.append((m.start(), m.end()))
+
+    # a value that looks like a secret (a random-looking token after an unknown label) is a password too
+    if looks_secret:
+        for g in groups.values():
+            if not g["secret"] and looks_secret(g["value"]):
+                g["secret"], g["note"] = True, "looks like a secret: asked every time, never kept as the default"
+
+    # names, ids, choices of the user
+    ordered = sorted(groups.values(), key=lambda g: min(a for a, _ in g["spans"]))
+    used = set(reserved)
+    candidates: list[dict] = []
+    for g in ordered:
+        cid = hashlib.sha1(repr(g["key"]).encode()).hexdigest()[:10]
+        o = overrides.get(cid) if isinstance(overrides.get(cid), dict) else {}
+        base = g["hint"] or "value"
+        name, note = "", g["note"]
+        want = str(o.get("name") or "").strip()
+        if want:
+            if not _BODY.match(want) or any(c in want for c in "?+:=") or len(want) > MAX_NAME:
+                note = f"'{want}' is not a valid name (a letter, then letters, digits, _ . -)"
+            elif want in used:
+                note = f"the name '{want}' is already used"
+            else:
+                name = want
+        if not name:
+            name, i = base, 2
+            while name in used:
+                name, i = f"{base}{i}", i + 1
+        used.add(name)
+        use = o["use"] if isinstance(o.get("use"), bool) else True
+        default_ok = not g["secret"] and _safe_default(g["value"])
+        keep = (o["default"] if isinstance(o.get("default"), bool) else base.split("_")[0] not in _IDENTITY) \
+            and default_ok
+        candidates.append({"id": cid, "name": name, "value": "•" * 8 if g["secret"] else g["value"],
+                           "type": g["type"], "kind": g["kind"], "line": _line_of(text, min(a for a, _ in g["spans"])),
+                           "count": len(g["spans"]), "use": use, "default": keep, "can_default": default_ok,
+                           "required": not keep, "secret": g["secret"], "note": note, "_g": g})
+
+    # a size written twice in two units (64 GB = 65536 MB): the second one is left out, say so
+    for c in candidates:
+        g = c["_g"]
+        if g["key"][0] == "size" and g["key"][2] == "M" and c["id"] not in overrides:
+            for d in candidates:
+                k = d["_g"]["key"]
+                if k[0] == "size" and k[2] == "G" and d["line"] == c["line"] and _NUMBER.match(k[1]) and \
+                        float(k[1].replace(",", ".")) * 1024 == float(g["value"].replace(",", ".")):
+                    c["use"] = False
+                    c["note"] = f"= [{d['name']}] × 1024: left as text, say in the prompt to convert it"
+
+    # write the template: the first occurrence carries the definition, the others the bare [name]
+    edits: list[tuple[int, int, str]] = []
+    for c in candidates:
+        if not c["use"]:
+            continue
+        g = c["_g"]
+        spec = c["name"] + {"number": ":number", "server": ":@server"}.get(c["type"], "")
+        if c["default"]:
+            spec += "=" + g["value"]
+        for i, (a, b) in enumerate(sorted(g["spans"])):
+            edits.append((a, b, "[" + (spec if i == 0 else c["name"]) + "]"))
+    out = text
+    for a, b, repl in sorted(edits, reverse=True):
+        out = out[:a] + repl + out[b:]
+    for c in candidates:
+        del c["_g"]
+    parsed = parse(out)
+    secrets_left = [g["value"] for g in groups.values() if g["secret"] and len(g["value"]) >= 4 and g["value"] in out]
+    if secrets_left:
+        parsed["warnings"].append({"line": 0, "message": "a password is still in the text: tick it to make it a "
+                                                         "variable, or the prompt cannot be saved"})
+    return {"text": out, "candidates": candidates, **parsed}

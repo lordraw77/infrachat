@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ApiError, ApiService, ChatMode, PromptIssue, PromptToFill, PromptVar, SavedPrompt } from './api.service';
+import { ApiError, ApiService, ChatMode, GenericCandidate, GenericChoice, PromptIssue, PromptToFill, PromptVar, SavedPrompt } from './api.service';
 
 type Values = Record<string, string | string[]>;
 
@@ -216,6 +216,7 @@ const emptyForm = (text = ''): PromptForm => ({ name: '', description: '', tags:
           @if (q) { <button type="button" class="findclear" (click)="q = ''; search()" title="Clear (Esc)" aria-label="Clear the search">✕</button> }
         </div>
         <button type="button" class="primary" (click)="startNew()">＋ New prompt</button>
+        <button type="button" (click)="startGeneric()" title="Paste a request that worked for one host: its concrete values become [variables]">🪄 Make generic</button>
         <button type="button" (click)="gen.set(!gen())" [class.on]="gen()" title="Describe what you need: the chat model writes the prompt">✨ Generate</button>
         <button type="button" [disabled]="busy()" (click)="addExamples()" title="Add the example prompts that are not in the library yet (shared)">＋ Examples</button>
         <a class="btn" href="/api/prompts/export" download title="Download the prompts you can see as JSON">⬇ Export</a>
@@ -287,6 +288,8 @@ const emptyForm = (text = ''): PromptForm => ({ name: '', description: '', tags:
         <div class="row ptexthead">
           <span class="meta grow">Text</span>
           @if (genNote()) { <span class="meta">{{ genNote() }}</span> }
+          <button type="button" class="mini" [disabled]="busy() || generating() || !f.text.trim()" (click)="genericFromEditor()"
+            title="Find the concrete values of the text (names, addresses, sizes, users, passwords) and choose which become [variables], without the model">🪄 make generic</button>
           <button type="button" class="mini" [disabled]="busy() || generating() || !f.text.trim()" (click)="variablize()"
             title="The chat model replaces the concrete values of the text (hosts, services, paths, numbers) with [variables]">{{ generating() ? '⏳ writing…' : '✨ turn values into variables' }}</button>
         </div>
@@ -332,6 +335,80 @@ const emptyForm = (text = ''): PromptForm => ({ name: '', description: '', tags:
           <button type="submit" class="primary" [disabled]="busy() || !f.name.trim() || !f.text.trim() || issues().errors.length > 0">Save</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog #gdlg class="modal pdialog pgeneric" aria-labelledby="gdlg-title" (cancel)="onGenericCancel($event)">
+      <form method="dialog" (submit)="$event.preventDefault(); acceptGeneric()">
+        <div class="row">
+          <h2 id="gdlg-title" class="grow">🪄 Make generic</h2>
+          <button type="button" class="mini" [disabled]="busy()" (click)="closeGeneric()" aria-label="Close">✕</button>
+        </div>
+        <div class="meta">Paste a request that worked for one host or VM: its concrete values (names, addresses, sizes,
+          users, passwords, bridges, storage, images) become <span class="mono">[variables]</span>, without the model.
+          Untick a value to leave it in the text; untick <i>default</i> to be asked for it every time.</div>
+        <details class="meta" [open]="!gCands().length">
+          <summary>original text</summary>
+          <textarea name="gsource" class="mono ptext" rows="8" [(ngModel)]="gSource" (ngModelChange)="analyseSoon()"
+            placeholder="e.g. Create a VM on node pve-02 named web-07, 8 GB of RAM, IP 10.0.0.17/24, gateway 10.0.0.1…"></textarea>
+        </details>
+        @if (gCands().length) {
+          <table class="grid-table pvtable pgtable">
+            <thead><tr><th>use</th><th>value found</th><th>variable</th><th>default</th><th>found as</th></tr></thead>
+            <tbody>
+              @for (c of gCands(); track c.id) {
+                <tr [class.off]="!c.use">
+                  <td><input type="checkbox" [name]="'guse-' + c.id" [ngModel]="c.use" (ngModelChange)="choose(c, { use: $event })"
+                    [attr.aria-label]="'Make ' + (c.secret ? 'the password ' + c.name : c.value) + ' a variable'"></td>
+                  <td class="mono">{{ c.value }}@if (c.count > 1) { <span class="meta"> ×{{ c.count }}</span> }</td>
+                  <td><input [name]="'gname-' + c.id" [ngModel]="gNames[c.id] ?? c.name" (ngModelChange)="rename(c, $event)"
+                    [disabled]="!c.use" [attr.aria-label]="'Variable name for ' + (c.secret ? 'the password' : c.value)"></td>
+                  <td><label class="check"><input type="checkbox" [name]="'gdef-' + c.id" [ngModel]="c.default"
+                    (ngModelChange)="choose(c, { default: $event })" [disabled]="!c.use || !c.can_default"
+                    [attr.aria-label]="'Keep ' + c.name + ' as the default'">
+                    {{ c.secret ? 'never' : c.default ? 'kept' : 'asked' }}</label></td>
+                  <td class="meta">{{ c.kind }} · line {{ c.line }}@if (c.note) { <div class="perr">{{ c.note }}</div> }</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else if (gSource.trim() && !gBusy()) { <div class="meta">no concrete values found: pick them below</div> }
+        <div class="row">
+          <input name="gpick" class="grow" [(ngModel)]="gPick" (keydown.enter)="$event.preventDefault(); addPick()"
+            placeholder="a value that was not found, e.g. 16" aria-label="A value of the text to make a variable">
+          <button type="button" [disabled]="!gPick.trim()" (click)="addPick()">＋ make it a variable</button>
+          @for (x of gExtra(); track x) {
+            <span class="badge mono">{{ x }} <button type="button" class="mini" (click)="dropPick(x)" [attr.aria-label]="'Do not make ' + x + ' a variable'">✕</button></span>
+          }
+        </div>
+        <div class="meta">the prompt that will be saved @if (gBusy()) { <span>· ⏳</span> }</div>
+        <pre class="mono res pgpreview">@for (s of gSegs(); track $index) {@if (s.v) {<mark class="pvar">{{ s.t }}</mark>} @else {{{ s.t }}}}</pre>
+        @for (e of gIssues().errors; track $index) { <div class="perr">✗ line {{ e.line }}: {{ e.message }}</div> }
+        @for (w of gIssues().warnings; track $index) { <div class="meta">⚠ @if (w.line) {line {{ w.line }}: }{{ w.message }}</div> }
+        @if (gVars().length) {
+          <div class="row pvars">
+            @for (v of gVars(); track v.name) {
+              <span class="badge mono" [class.req]="v.required" [title]="summary(v)">{{ v.required ? '●' : '○' }} {{ v.name }}</span>
+            }
+          </div>
+        }
+        <div class="grid">
+          <label>Name <input name="gname" [(ngModel)]="gf.name" required placeholder="e.g. Create a cloud-init VM"></label>
+          <label>Tags <input name="gtags" [(ngModel)]="gf.tags" placeholder="vm, proxmox"></label>
+          <label>Mode
+            <select name="gmode" [(ngModel)]="gf.mode">
+              <option value="">the mode selected in the chat</option>
+              <option value="plan">plan (read only)</option><option value="auto">auto</option><option value="ask">ask (approve each call)</option>
+            </select></label>
+          <label class="check pcheck"><input type="checkbox" name="gprivate" [(ngModel)]="gf.private" [disabled]="!signedIn()"> 🔒 private</label>
+        </div>
+        @if (gMsg()) { <div class="note bad">{{ gMsg() }}</div> }
+        <div class="row">
+          <span class="grow"></span>
+          <button type="button" [disabled]="busy()" (click)="closeGeneric()">Cancel</button>
+          <button type="button" [disabled]="busy() || !gText().trim()" (click)="genericToEditor()" title="Open the result in the editor to change it before saving">✎ open in editor</button>
+          <button type="submit" class="primary" [disabled]="busy() || gBusy() || !gf.name.trim() || !gText().trim() || gIssues().errors.length > 0">✓ Accept and save</button>
+        </div>
+      </form>
     </dialog>`,
 })
 export class PromptsPage {
@@ -367,6 +444,28 @@ export class PromptsPage {
   goal = '';
   generating = signal(false);
   genNote = signal('');
+
+  // 🪄 Make generic
+  private gdlg = viewChild<ElementRef<HTMLDialogElement>>('gdlg');
+  gSource = '';
+  gf: PromptForm = emptyForm();
+  private gEditing: SavedPrompt | null = null;
+  /** Label and help of the variables, by name: the ones typed in the editor, else the saved ones. */
+  private gMeta: Record<string, { label: string; help: string }> = {};
+  private gChoices: Record<string, GenericChoice> = {};
+  gNames: Record<string, string> = {};
+  gPick = '';
+  gExtra = signal<string[]>([]);
+  gCands = signal<GenericCandidate[]>([]);
+  gText = signal('');
+  gVars = signal<PromptVar[]>([]);
+  gIssues = signal<{ errors: PromptIssue[]; warnings: PromptIssue[] }>({ errors: [], warnings: [] });
+  gBusy = signal(false);
+  gMsg = signal('');
+  private gTimer?: ReturnType<typeof setTimeout>;
+  private gSeq = 0;
+  /** The preview split in plain text and [variables], to highlight them. */
+  gSegs = computed(() => this.gText().split(/(\[[^\[\]\n]+\])/).filter(Boolean).map(t => ({ t, v: /^\[\p{L}[\p{L}\p{N}_.-]*[?+:=\]]/u.test(t) })));
 
   constructor() {
     this.load();
@@ -405,7 +504,7 @@ export class PromptsPage {
     this.openEditor(Object.fromEntries(p.variables.map(v => [v.name, v])));
   }
 
-  private openEditor(meta: Record<string, PromptVar>) {
+  private openEditor(meta: Record<string, { label: string; help: string }>) {
     this.labels = Object.fromEntries(Object.entries(meta).map(([k, v]) => [k, v.label]));
     this.helps = Object.fromEntries(Object.entries(meta).map(([k, v]) => [k, v.help]));
     this.dlgMsg.set('');
@@ -492,6 +591,118 @@ export class PromptsPage {
       await this.parseNow();
     } catch (e) { this.dlgMsg.set((e as Error).message); }
     finally { this.generating.set(false); }
+  }
+
+  /** 🪄 Open "make generic" on a text; `form` and `editing` when it comes from the editor (saving edits that prompt). */
+  startGeneric(text = '', form?: PromptForm, editing: SavedPrompt | null = null) {
+    this.gSource = text;
+    this.gf = form ? { ...form } : { ...emptyForm(), private: this.signedIn() };
+    this.gEditing = editing;
+    this.gMeta = Object.fromEntries((editing?.variables ?? []).map(v => [v.name, { label: v.label, help: v.help }]));
+    this.gChoices = {};
+    this.gNames = {};
+    this.gPick = '';
+    this.gExtra.set([]);
+    this.gCands.set([]);
+    this.gText.set('');
+    this.gVars.set([]);
+    this.gIssues.set({ errors: [], warnings: [] });
+    this.gMsg.set('');
+    this.gdlg()?.nativeElement.showModal();
+    if (text.trim()) this.analyseNow();
+    else setTimeout(() => this.gdlg()?.nativeElement.querySelector<HTMLTextAreaElement>('textarea')?.focus());
+  }
+
+  genericFromEditor() {
+    const form = { ...this.f }, editing = this.editing();
+    const typed = Object.fromEntries(this.vars().map(v => [v.name, { label: this.labels[v.name] ?? '', help: this.helps[v.name] ?? '' }]));
+    this.closeEditor();
+    this.startGeneric(form.text, form, editing);
+    this.gMeta = { ...this.gMeta, ...typed };
+  }
+
+  analyseSoon() { clearTimeout(this.gTimer); this.gTimer = setTimeout(() => this.analyseNow(), 350); }
+
+  /** True when the preview now matches the source text and the choices (false: failed, or a newer one follows). */
+  async analyseNow(): Promise<boolean> {
+    clearTimeout(this.gTimer);
+    const seq = ++this.gSeq;
+    if (!this.gSource.trim()) { this.gCands.set([]); this.gText.set(''); this.gVars.set([]); return true; }
+    this.gBusy.set(true);
+    try {
+      const r = await this.api.generalizePrompt({ text: this.gSource, overrides: this.gChoices, extra: this.gExtra() });
+      if (seq !== this.gSeq) return false;   // a newer analysis follows
+      this.gCands.set(r.candidates);
+      this.gText.set(r.text);
+      this.gVars.set(r.variables);
+      this.gIssues.set({ errors: r.errors, warnings: r.warnings });
+      this.gMsg.set('');
+      return true;
+    } catch (e) {
+      if (seq === this.gSeq) this.gMsg.set((e as Error).message);
+      return false;
+    } finally { if (seq === this.gSeq) this.gBusy.set(false); }
+  }
+
+  choose(c: GenericCandidate, patch: GenericChoice) {
+    this.gChoices[c.id] = { ...this.gChoices[c.id], ...patch };
+    this.analyseNow();
+  }
+
+  rename(c: GenericCandidate, name: string) {
+    this.gNames[c.id] = name;
+    this.gChoices[c.id] = { ...this.gChoices[c.id], name: name.trim() };
+    this.analyseSoon();
+  }
+
+  addPick() {
+    const v = this.gPick.trim();
+    if (!v) return;
+    if (!this.gExtra().includes(v)) this.gExtra.update(l => [...l, v]);
+    this.gPick = '';
+    this.analyseNow();
+  }
+
+  dropPick(v: string) { this.gExtra.update(l => l.filter(x => x !== v)); this.analyseNow(); }
+
+  closeGeneric() {
+    if (this.busy()) return;
+    clearTimeout(this.gTimer);
+    this.gSeq++;
+    const d = this.gdlg()?.nativeElement;
+    if (d?.open) d.close();
+  }
+
+  onGenericCancel(ev: Event) { if (this.busy()) { ev.preventDefault(); return; } this.closeGeneric(); }
+
+  /** ✓ The preview is accepted: the template is saved (a new prompt, or the one being edited). */
+  async acceptGeneric() {
+    if (!(await this.analyseNow())) return;   // never save a preview older than the text and the choices
+    if (this.gIssues().errors.length || !this.gf.name.trim() || !this.gText().trim()) return;
+    this.busy.set(true);
+    this.gMsg.set('');
+    try {
+      const body = { ...this.gf, text: this.gText(), variables: this.gVars().map(v => ({ name: v.name, label: this.gMeta[v.name]?.label ?? '', help: this.gMeta[v.name]?.help ?? '' })) };
+      const cur = this.gEditing;
+      const r = cur ? await this.api.editPrompt(cur.id, body) : await this.api.addPrompt(body);
+      this.busy.set(false);
+      this.closeGeneric();
+      this.msg.set({ ok: true, text: `Prompt “${r.prompt.name}” saved, with ${r.prompt.variables.length} variable${r.prompt.variables.length === 1 ? '' : 's'}` });
+      await this.load();
+    } catch (e) {
+      this.gMsg.set((e as Error).message);
+      this.busy.set(false);
+    }
+  }
+
+  /** ✎ The result goes to the editor, to add labels and help or change the text before saving. */
+  genericToEditor() {
+    const form = { ...this.gf, text: this.gText() }, editing = this.gEditing;
+    this.closeGeneric();
+    this.editing.set(editing);
+    this.f = form;
+    this.openEditor(this.gMeta);
+    this.genNote.set('made generic: check it before saving');
   }
 
   async addExamples() {

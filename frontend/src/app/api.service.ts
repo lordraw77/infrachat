@@ -137,6 +137,12 @@ export interface SavedPrompt {
   id: number; name: string; text: string; description: string; tags: string; mode: '' | ChatMode;
   variables: PromptVar[]; private: boolean; author: string; uses: number; last_used: number | null; created: number; updated: number;
 }
+/** A concrete value found by 🪄 Make generic, that can become a [variable] (the value of a password is masked). */
+export interface GenericCandidate {
+  id: string; name: string; value: string; type: 'text' | 'number' | 'server'; kind: string; line: number; count: number;
+  use: boolean; default: boolean; can_default: boolean; required: boolean; secret: boolean; note: string;
+}
+export interface GenericChoice { use?: boolean; name?: string; default?: boolean }
 /** What the fill panel works on: a saved prompt (id) or a message typed in the chat (no id). */
 export interface PromptToFill { id?: number; name: string; text: string; mode: '' | ChatMode; variables: PromptVar[]; errors?: PromptIssue[] }
 /** Error thrown by ApiService: `body` is the server's JSON (e.g. `fields` for a prompt that cannot be rendered). */
@@ -257,6 +263,9 @@ export class ApiService {
   /** A template written by the chat model (not saved): from a description, or from a message sent in the chat. */
   generatePrompt = (b: { goal?: string; message?: string }) => this.send<PromptParse & {
     prompt: { name: string; description: string; tags: string; mode: '' | ChatMode; text: string }; model: string }>('POST', '/api/prompts/generate', b);
+  /** 🪄 The concrete values of a text turned into [variables], with the choices made in the preview. */
+  generalizePrompt = (b: { text: string; overrides?: Record<string, GenericChoice>; extra?: string[] }) =>
+    this.send<PromptParse & { text: string; candidates: GenericCandidate[] }>('POST', '/api/prompts/generalize', b);
   promptExamples = () => this.send<{ added: string[] }>('POST', '/api/prompts/examples', {});
   promptChoices = () => this.json<{ servers: string[]; vms: string[] }>('/api/prompts/choices');
   promptsImport = (text: string) => this.json<{ added: number; skipped: { name: string; reason: string }[] }>(

@@ -2695,6 +2695,32 @@ async def prompts_parse(request: Request):
     return prompts.parse(str(b.get("text") or ""))
 
 
+@app.post("/api/prompts/generalize")
+async def prompts_generalize(request: Request):
+    """🪄 Make generic: the concrete values of `text` (host name, addresses, sizes, users, passwords...) become
+    [variables], without the model. `overrides` {id: {use, name, default}} and `extra` (values picked by hand) are the
+    choices made in the preview. Nothing is saved or audited here: saving the result is (POST /api/prompts)."""
+    try:
+        b = await _json_object(request)
+        servers = set()
+        for s in hosts.server_map().values():
+            servers |= {s["label"], s["host"]}
+        extra = b.get("extra") or []
+        if not isinstance(extra, list):
+            raise ValueError("extra must be a list of values")
+        # pure CPU work on up to MAX_TEXT characters: off the event loop
+        out = await asyncio.to_thread(prompts.generalize, str(b.get("text") or ""), servers=servers,
+                                      overrides=b.get("overrides") or {}, extra=[str(x) for x in extra],
+                                      looks_secret=memory.looks_secret)
+    except (ValueError, TypeError) as exc:
+        return _prompt_error(exc)
+    hidden = [v["default"] or "" for v in out["variables"]]
+    if memory.looks_secret(prompts.strip_variables(out["text"]), *hidden):
+        out["warnings"].append({"line": 0, "message": "the text still looks like it contains a secret (password, "
+                                                      "token, key): pick it with “make it a variable”"})
+    return out
+
+
 @app.post("/api/prompts/render")
 async def prompts_render(request: Request):
     """The text with the variables filled in: of a saved prompt (`id`, counted as a use) or of `text` (a message

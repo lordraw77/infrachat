@@ -86,6 +86,19 @@ const configTab = async (page, label) => { await page.click(`.tab:has-text("${la
   await page.fill('.pvtable input[aria-label="Label of hosts"]', 'Servers to check');
   await shot(page, 'prompt-editor');
   await page.click('.pdialog button:has-text("Cancel")');
+  // 🪄 make generic: a request written for one VM becomes a template (fake values only)
+  await page.click('button:has-text("🪄 Make generic")');
+  await page.waitForSelector('.pgeneric[open] textarea');
+  await page.fill('.pgeneric textarea', [
+    'Create a VM on node pve-02:', '- Hostname: web-07', '- RAM: 8 GB, disk 32 GB on storage local-lvm',
+    '- Image: debian-13-genericcloud-amd64.qcow2', '- IP: 192.168.10.17/24, gateway 192.168.10.1',
+    '- Users:', '  - admin / Demo.Only-1, with sudo', 'Then check that web-07 answers on 192.168.10.17 and the disk is 32G.',
+  ].join('\n'));
+  await page.waitForSelector('.pgtable tbody tr');
+  await page.waitForTimeout(400);
+  await page.fill('.pgeneric input[name=gname]', 'Create a cloud-init VM');
+  await shot(page, 'prompt-generic');
+  await page.click('.pgeneric button:has-text("Cancel")');
   await page.click('button.navbtn:has-text("Chat")');
   await page.click('button:has-text("New conversation")');
   await page.locator('textarea').click();

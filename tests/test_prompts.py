@@ -465,3 +465,196 @@ def test_api_examples_once(api):
     assert api.post("/api/prompts/examples").json()["added"] == []
     items = api.get("/api/prompts").json()["prompts"]
     assert all(not p["private"] for p in items) and len(items) == len(prompts.EXAMPLES)
+
+
+# --------------------------------------------------------------------------- make generic (🪄)
+
+VM_SPEC = """SPECS
+- Node: pve-07
+- Hostname: web-test-3
+- Tags: webfarm
+- RAM: 32 GB (32768 MB)
+- Disk: 40 GB on storage ceph-ssd, imported from
+  debian-13-genericcloud-amd64.qcow2, then resized to 40G.
+- Extra disk: 200gb on storage ceph-ssd
+- Network: the bridge used by the VMs of 192.168.40.0/24
+- Cloud-init:
+  - IP: 192.168.40.17/24
+  - Gateway: 192.168.40.1
+  - Users:
+    - root / Fake.Pass-1
+    - ops / Fake.Pass-1, in the sudo group
+      ops ALL=(ALL) NOPASSWD:ALL
+- Second NIC on vmbr2v30.
+- Start at boot: yes
+
+AFTER
+Check that 192.168.40.17 answers, log in as root and as ops, hostname web-test-3, disk of 40G, RAM 32G.
+Use `qm set 9000 --memory 32768` as an example."""
+
+
+def gen(text=VM_SPEC, **kw):
+    r = prompts.generalize(text, **kw)
+    return r, {c["name"]: c for c in r["candidates"]}
+
+
+def test_generic_finds_the_host_values():
+    r, c = gen()
+    assert r["errors"] == [] and r["warnings"] == []
+    expected = {"node": "pve-07", "hostname": "web-test-3", "tags": "webfarm", "ram_gb": "32", "disk_gb": "40",
+                "storage": "ceph-ssd", "image": "debian-13-genericcloud-amd64.qcow2", "extra_disk_gb": "200",
+                "network": "192.168.40.0/24", "ip": "192.168.40.17", "prefix": "24", "gateway": "192.168.40.1",
+                "user": "ops", "extra_bridge": "vmbr2v30"}
+    for name, value in expected.items():
+        assert c[name]["value"] == value, name
+    assert c["ram_gb"]["type"] == c["disk_gb"]["type"] == c["prefix"]["type"] == "number"
+
+
+def test_generic_template_renders_for_another_host():
+    r, _ = gen()
+    t = r["text"]
+    assert "pve-07" not in t.replace("[node=pve-07]", "") and "web-test-3" not in t and "192.168.40.17" not in t
+    assert "[hostname]" in t and "[disk_gb]G" in t and "[ram_gb]G" in t and "[user=ops] / [user_password]" in t
+    out = render(t, {"hostname": "db-9", "ip": "10.1.1.9", "root_password": "x1", "user_password": "x2",
+                     "disk_gb": "80"})
+    assert "db-9" in out and "10.1.1.9/24" in out and "resized to 80G" in out and "disk of 80G" in out
+    assert "storage ceph-ssd" in out and "vmbr2v30" in out          # defaults kept
+
+
+def test_generic_identity_and_passwords_are_required_and_never_defaults():
+    r, c = gen()
+    required = {v["name"] for v in r["variables"] if v["required"]}
+    assert required == {"hostname", "ip", "root_password", "user_password"}
+    for name in ("root_password", "user_password"):
+        assert c[name]["secret"] and c[name]["value"] == "••••••••" and not c[name]["can_default"]
+    assert "Fake.Pass-1" not in r["text"] and "Fake.Pass-1" not in repr(r["candidates"])
+    assert prompts.prepare({"name": "VM", "text": r["text"]},
+                           looks_secret=lambda *t: any("Fake.Pass" in x for x in t))["variables"]
+
+
+def test_generic_leaves_code_brackets_and_derived_sizes_alone():
+    r, c = gen()
+    assert "`qm set 9000 --memory 32768`" in r["text"]             # inline code is not touched
+    assert c["ram_mb"]["use"] is False and "ram_gb" in c["ram_mb"]["note"]
+    assert "(32768 MB)" in r["text"]
+    assert "Start at boot: yes" in r["text"]                         # yes/no are not values
+
+
+def test_generic_choices_of_the_user():
+    _, c = gen()
+    ov = {c["node"]["id"]: {"use": False}, c["hostname"]["id"]: {"name": "vm_name"},
+          c["tags"]["id"]: {"default": False}, c["gateway"]["id"]: {"name": "bad name!"},
+          c["ip"]["id"]: {"name": "storage"}}
+    r, c2 = gen(overrides=ov)
+    assert "Node: pve-07" in r["text"] and c2["node"]["use"] is False
+    assert "[vm_name]" in r["text"] and "hostname" not in c2 and c2["vm_name"]["required"] is True
+    assert "[tags]" in r["text"] and c2["tags"]["required"] is True
+    assert "not a valid name" in c2["gateway"]["note"]
+    assert "already used" in next(x for x in r["candidates"] if x["value"] == "192.168.40.17")["note"]
+    assert r["errors"] == []
+    # a password cannot be kept as a default even when asked
+    r, c3 = gen(overrides={c["root_password"]["id"]: {"default": True}})
+    assert c3["root_password"]["default"] is False and "Fake.Pass-1" not in r["text"]
+
+
+def test_generic_ids_are_stable_and_extra_values():
+    _, a = gen()
+    r, b = gen(extra=["AFTER", "", "x" * 300])
+    assert {k: v["id"] for k, v in a.items()} == {k: v["id"] for k, v in b.items() if k in a}
+    assert "[after=AFTER]" in r["text"] and b["after"]["kind"] == "picked by you"
+    r, c = gen("restart nginx on web1 and on 10.0.0.2", servers={"web1", "10.0.0.2"})
+    assert c["host"]["type"] == "server" and "[host:@server=web1]" in r["text"]
+
+
+def test_generic_unticked_password_warns_and_keeps_existing_variables():
+    _, c = gen()
+    r, _ = gen(overrides={c["root_password"]["id"]: {"use": False}, c["user_password"]["id"]: {"use": False}})
+    assert any("password" in w["message"] for w in r["warnings"])
+    r, c = gen("check [svc] on host web-77\n- Node: pve-1\n- Node 2: pve-1b")
+    assert "[svc]" in r["text"] and "[node=pve-1]" in r["text"] and c["node2"]["value"] == "pve-1b"
+    r, c = gen("nothing concrete here")
+    assert r["candidates"] == [] and r["text"] == "nothing concrete here"
+    with pytest.raises(ValueError):
+        prompts.generalize("x" * (prompts.MAX_TEXT + 1))
+
+
+def test_generic_users_in_a_short_text():
+    r, c = gen("- Users:\n  - admin / Demo.Only-1, with sudo\nlog in as admin")
+    assert c["user"]["value"] == "admin" and c["user_password"]["secret"]
+    assert r["text"] == "- Users:\n  - [user=admin] / [user_password], with sudo\nlog in as [user]"
+    r, c = gen("copy a / b")                                          # no users around: not a password
+    assert r["candidates"] == []
+
+
+def test_api_generalize(api):
+    r = api.post("/api/prompts/generalize", json={"text": "restart nginx on web1\n- Hostname: app-4"})
+    assert r.status_code == 200, r.text
+    b = r.json()
+    assert "[host:@server=web1]" in b["text"] and "[hostname]" in b["text"]
+    assert {v["name"] for v in b["variables"]} == {"host", "hostname"}
+    cid = next(c["id"] for c in b["candidates"] if c["name"] == "host")
+    b = api.post("/api/prompts/generalize", json={"text": "restart nginx on web1", "overrides": {cid: {"use": False}}}).json()
+    assert b["text"] == "restart nginx on web1"
+    assert api.post("/api/prompts/generalize", json={"text": "x", "extra": "nope"}).status_code == 400
+    b = api.post("/api/prompts/generalize", json={"text": "token=ghp_a1b2c3d4e5f6g7h8i9j0k1l2"}).json()
+    assert "ghp_" not in b["text"]
+    saved = api.post("/api/prompts", json={"name": "Restart", "text": api.post(
+        "/api/prompts/generalize", json={"text": "- Hostname: app-4\n- Password: Sec.ret-99"}).json()["text"]})
+    assert saved.status_code == 200 and [v["name"] for v in saved.json()["prompt"]["variables"]] == ["hostname", "password"]
+
+
+def test_generic_blank_lines_do_not_backtrack():
+    import time
+    t = time.monotonic()
+    prompts.generalize("\n" * (prompts.MAX_TEXT - 1))
+    prompts.generalize(("- a: b\n" + "\n" * 50) * 300)
+    assert time.monotonic() - t < 2                                   # was cubic: minutes for ~2000 blank lines
+
+
+def test_generic_secret_looking_value_is_never_a_default():
+    import memory
+    token = "AB12CD34EF56GH78IJKL90MN12OP34QR56ST"
+    r, c = gen(f"Deploy key: {token}\n", looks_secret=memory.looks_secret)
+    assert token not in r["text"] and token not in repr(r["candidates"])
+    assert c["deploy_key"]["secret"] and not c["deploy_key"]["can_default"]
+    r, c = gen("Passphrase: Not.Random-1\n")
+    assert c["password"]["secret"] and "Not.Random-1" not in r["text"]
+    # a default or a choice is checked on save, even if written by hand
+    for text in (f"key [k={token}]", f"key [k:a|{token}]"):
+        with pytest.raises(ValueError, match="secret"):
+            prompts.prepare({"name": "K", "mode": "ask", "text": text}, looks_secret=memory.looks_secret)
+
+
+def test_generic_different_passwords_of_the_same_user_are_different_variables():
+    r, c = gen("Utenti:\n- root / Fake.One-1\n- root / Fake.Two-2\n- root / Fake.One-1")
+    assert r["text"] == "Utenti:\n- root / [root_password]\n- root / [root_password2]\n- root / [root_password]"
+    assert c["root_password"]["id"] != c["root_password2"]["id"] and r["warnings"] == []
+
+
+def test_generic_host_prefixes_are_addresses():
+    for p in ("32", "31"):
+        r, c = gen(f"IP 10.0.0.4/{p} host")
+        assert r["text"] == f"IP [ip]/[prefix:number={p}] host" and c["ip"]["required"]
+    r, c = gen("net 10.0.0.0/30")
+    assert c["network"]["value"] == "10.0.0.0/30"
+
+
+def test_generic_server_address_becomes_a_server_variable():
+    r, c = gen("ssh 10.0.0.9 now", servers=["pve1", "10.0.0.9"])
+    assert c["host"]["type"] == "server" and "[host:@server=10.0.0.9]" in r["text"]
+
+
+def test_generic_picked_value_never_swallows_code_or_variables():
+    r, _ = gen("run `ls` on web1 now", extra=["run `ls` on web1"])
+    assert r["text"] == "run `ls` on web1 now"
+    r, _ = gen("check [srv:@server] daily", extra=["check [srv:@server] daily"])
+    assert r["text"] == "check [srv:@server] daily"
+
+
+def test_generic_overrides_need_real_booleans():
+    _, c = gen("Storage: local-lvm")
+    cid = c["storage"]["id"]
+    r, c = gen("Storage: local-lvm", overrides={cid: {"use": "false", "default": "0"}})
+    assert c["storage"]["use"] is True and c["storage"]["default"] is True and "[storage=local-lvm]" in r["text"]
+    r, c = gen("Storage: local-lvm", overrides={cid: {"use": False}})
+    assert r["text"] == "Storage: local-lvm"

@@ -4,6 +4,14 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-20
+
+### Added
+- **🪄 Make generic** in the prompt library (and in the editor): a request written for one host becomes a template for any host, **without the model**. The values are found in the text — labelled values (`- Node: pve-02`), host names, IP addresses (`/prefix` split, networks), gateway, MAC, sizes and cores (`64 GB`, `50G`, `16 cores`, unit kept), `user / password` lines and `password: …`, storage, bridges, image files, configured SSH servers (`@server`) — and the same value elsewhere becomes the same variable. A preview lists them: tick or untick, rename, keep the value as the default or ask it every time (host names, addresses and passwords are asked; **a password is never a default** and is masked), add a value by hand; **✓ Accept and save** or **✎ open in editor**. API `POST /api/prompts/generalize` (nothing stored or audited).
+
+### Fixed
+- **Saving a prompt** also checks the defaults and choices of its variables for secrets: `[key=<token>]` was accepted because the check skipped everything in brackets.
+
 ## [1.15.0] - 2026-12-20
 
 ### Added
