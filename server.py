@@ -49,6 +49,7 @@ import reports
 import web
 import prompts
 import store
+import llmlog
 
 HERE = Path(__file__).resolve().parent
 AGENT_PATH = HERE / "mcp_agent.py"
@@ -619,7 +620,10 @@ def run_cancellable(fn, cancel: threading.Event, poll: float = 0.25):
 
 def log(msg: str) -> None:
     """Timestamped line on stdout (docker logs), flushed immediately."""
-    print(f"{time.strftime('%H:%M:%S')} [infrachat] {msg}", flush=True)
+    llmlog.log(msg)
+
+
+llmlog.set_masker(store.mask)   # the previews of the debug level never show passwords, tokens or keys
 
 
 def streaming_enabled() -> bool:
@@ -922,6 +926,8 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
                     history.append({"role": "tool", "tool_call_id": tc["id"], "content": refusal})
                     continue
             log(f"tool: {fn} called" + (f" — {why}" if why else ""))
+            if llmlog.debug():
+                log(f"tool: {fn} arguments {llmlog.preview(json.dumps(shown, ensure_ascii=False, default=str), 500)}")
             emit("tool_call", {"id": tc["id"], "name": fn, "args": shown, "purpose": why})
             t1 = time.perf_counter()
             try:
@@ -931,7 +937,10 @@ def run_turn_events(session: str, user_input: str, emit, cancel: threading.Event
                                      "result": "Cancelled by the user (the operation may still be running on the target)."})
                 stopped()
                 return
-            log(f"tool: {fn} finished in {time.perf_counter() - t1:.1f}s")
+            log(f"tool: {fn} finished in {time.perf_counter() - t1:.1f}s, {llmlog.size(len(result))} chars"
+                + (" (error)" if result.startswith('{"error"') else ""))
+            if llmlog.debug():
+                log(f"tool: {fn} result {llmlog.preview(result, 500)}")
             emit("tool_result", {"id": tc["id"], "name": fn, "sec": round(time.perf_counter() - t1, 2),
                                  "result": result, "error": result.startswith('{"error"')})
             history.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
@@ -991,7 +1000,11 @@ async def guard(request: Request, call_next):
         if request.url.path.startswith("/api/") and request.url.path not in PUBLIC_PATHS and not user:
             return JSONResponse({"error": "authentication required"}, status_code=401)
     CTX.set({"user": user, "ip": ip, "ua": ua, "sid": sid, "token": token})
+    t0 = time.perf_counter()
     resp = await call_next(request)
+    if request.url.path.startswith("/api/") and (resp.status_code >= 500 or llmlog.debug()):
+        # the path only: the query string may hold what the user searched
+        log(f"http: {request.method} {request.url.path} → {resp.status_code} in {time.perf_counter() - t0:.2f}s")
     if slid and COOKIE not in resp.headers.get("set-cookie", ""):
         # the session slides with use, so the browser's copy of the cookie has to slide too
         resp.set_cookie(COOKIE, token, max_age=int(session_ttl()), httponly=True, samesite="lax",
@@ -1908,6 +1921,7 @@ def config_snapshot() -> dict:
                      "default_max_tool_rounds": agent.DEFAULT_MAX_TOOL_ROUNDS,
                      "allowed_origins": ", ".join(sorted(allowed_origins())),
                      "streaming": streaming_enabled(),
+                     "log_level": llmlog.level(),
                      "router_heuristic": agent.router_heuristic_enabled(),
                      "memory": {"enabled": memory_enabled(), "provider": os.getenv("INFRACHAT_MEMORY_PROVIDER", ""),
                                 "model": os.getenv("INFRACHAT_MEMORY_MODEL", ""), "providers": provider_names(),
@@ -2119,6 +2133,11 @@ async def put_settings(request: Request):
             upd["INFRACHAT_LLM_TIMEOUT"] = str(int(raw)) if raw else None
         if "streaming" in b:
             upd["INFRACHAT_STREAMING"] = "1" if b["streaming"] else "0"
+        if "log_level" in b:
+            lvl = str(b["log_level"] or "").strip().lower()
+            if lvl and lvl not in llmlog.LEVELS:
+                raise cfg.ConfigError(f"log detail must be one of: {', '.join(llmlog.LEVELS)}")
+            upd["INFRACHAT_LOG_LEVEL"] = None if lvl in ("", "info") else lvl
         if "router_heuristic" in b:
             upd["INFRACHAT_ROUTER_HEURISTIC"] = "1" if b["router_heuristic"] else "0"
         if "cache_enabled" in b:
@@ -2742,11 +2761,60 @@ async def prompts_render(request: Request):
         return _prompt_error(exc)
 
 
+def _write_prompt(msgs: list, complete, step) -> tuple[dict, dict, int]:
+    """The model writes the template: `complete(messages)` returns its reply, `step(text)` tells what is happening.
+    When the reply is not a template, or its [variables] have syntax errors, the model is asked once to fix it."""
+    draft: dict = {}
+    parsed: dict = {}
+    tries = 0
+    for tries in (1, 2):
+        step(f"asking {S.model} to write the template" if tries == 1 else f"asking {S.model} again (last try)")
+        raw = complete(msgs)
+        try:
+            draft = prompts.parse_generated(raw)
+        except ValueError as exc:
+            if tries == 2:
+                raise
+            step(f"the reply is not a template ({exc}): asking to answer with the JSON object only")
+            msgs = msgs + [{"role": "assistant", "content": raw},
+                           {"role": "user", "content": f"{exc}. Reply with the JSON object only."}]
+            continue
+        parsed = prompts.parse(draft["text"])
+        step(f"template “{draft['name']}” received: {len(parsed['variables'])} variables, "
+             f"{len(parsed['errors'])} syntax errors")
+        if not parsed["errors"] or tries == 2:
+            break
+        step("asking to fix the syntax of the variables")
+        msgs = msgs + [{"role": "assistant", "content": raw},
+                       {"role": "user", "content": prompts.fix_request(parsed["errors"])}]
+    return draft, parsed, tries
+
+
+def _generate_failed(source: str, exc: BaseException) -> dict:
+    log(f"prompt generate: failed: {type(exc).__name__}: {str(exc)[:300]}")
+    audit("prompt", "generate", status="error", detail={"from": source, "error": str(exc)[:300]})
+    return {"error": f"the model could not write the prompt: {exc}"}
+
+
+def _generate_done(source: str, draft: dict, parsed: dict, tries: int, t0: float) -> dict:
+    ms = int((time.perf_counter() - t0) * 1000)
+    log(f"prompt generate: done in {ms / 1000:.1f}s, {tries} tries, {len(parsed['variables'])} variables, "
+        f"{len(parsed['errors'])} syntax errors left")
+    audit("prompt", "generate", target=draft["name"], duration_ms=ms,
+          detail={"from": source, "model": S.model, "tries": tries,
+                  "variables": [v["name"] for v in parsed["variables"]], "errors": len(parsed["errors"])})
+    return {"prompt": draft, **parsed, "model": S.model}
+
+
 @app.post("/api/prompts/generate")
 async def prompts_generate(request: Request):
     """A template written by the chat model, from a description (`goal`) or from a message sent in the chat
     (`message`). It is not saved: the editor opens with it. When the model gets the [variable] syntax wrong it is
-    asked once to fix it; what is still wrong is returned in `errors`."""
+    asked once to fix it; what is still wrong is returned in `errors`.
+
+    With `stream: true` the answer is NDJSON, one event per line, so the page shows what is happening: `start`
+    (provider, model), `step` (text), `token` (text written by the model), then `done` (the result) or `error`.
+    Closing the connection stops the model call."""
     try:
         b = await _json_object(request)
     except ValueError as exc:
@@ -2756,35 +2824,67 @@ async def prompts_generate(request: Request):
         return JSONResponse({"error": "describe what the prompt is for"}, status_code=400)
     if S.llm is None:
         return JSONResponse({"error": "no chat model configured"}, status_code=503)
+    source = "message" if message else "goal"
     servers = [s["label"] for s in hosts.server_map().values()]
     msgs = prompts.generator_messages(goal=goal, message=message, servers=servers)
-    t0, tries, draft, parsed = time.perf_counter(), 0, None, None
-    try:
-        for tries in (1, 2):
-            resp = await asyncio.to_thread(lambda: S.llm.chat.completions.create(
-                model=S.model, messages=msgs, timeout=agent.llm_timeout()))
-            raw = (resp.choices[0].message.content or "") if resp.choices else ""
-            try:
-                draft = prompts.parse_generated(raw)
-            except ValueError as exc:
-                if tries == 2:
-                    raise
-                msgs = msgs + [{"role": "assistant", "content": raw},
-                               {"role": "user", "content": f"{exc}. Reply with the JSON object only."}]
-                continue
-            parsed = prompts.parse(draft["text"])
-            if not parsed["errors"] or tries == 2:
-                break
-            msgs = msgs + [{"role": "assistant", "content": raw},
-                           {"role": "user", "content": prompts.fix_request(parsed["errors"])}]
-    except Exception as exc:  # noqa: BLE001 - shown to the user
-        audit("prompt", "generate", status="error", detail={"from": "message" if message else "goal",
-                                                            "error": str(exc)[:300]})
-        return JSONResponse({"error": f"the model could not write the prompt: {exc}"}, status_code=502)
-    audit("prompt", "generate", target=draft["name"], duration_ms=int((time.perf_counter() - t0) * 1000),
-          detail={"from": "message" if message else "goal", "model": S.model, "tries": tries,
-                  "variables": [v["name"] for v in parsed["variables"]], "errors": len(parsed["errors"])})
-    return {"prompt": draft, **parsed, "model": S.model}
+    llm, model, t0 = S.llm, S.model, time.perf_counter()
+    log(f"prompt generate: from the {source} ({len(goal or message)} chars), model {S.provider}/{model}, "
+        f"{'streamed to the page' if b.get('stream') is True else 'one reply'}")
+
+    def step(text: str) -> None:
+        log(f"prompt generate: {text}")
+
+    if b.get("stream") is not True:
+        def plain(m: list) -> str:
+            resp = llm.chat.completions.create(model=model, messages=m, timeout=agent.llm_timeout())
+            return (resp.choices[0].message.content or "") if resp.choices else ""
+        try:
+            draft, parsed, tries = await asyncio.to_thread(_write_prompt, msgs, plain, step)
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            return JSONResponse(_generate_failed(source, exc), status_code=502)
+        return _generate_done(source, draft, parsed, tries, t0)
+
+    q: queue.Queue = queue.Queue()
+    cancel = threading.Event()
+
+    def streamed_step(text: str) -> None:
+        step(text)
+        q.put({"ev": "step", "text": text})
+
+    def streamed(m: list) -> str:
+        resp = chat_completion(llm, {"model": model, "messages": m, "timeout": agent.llm_timeout()}, cancel,
+                               lambda t: q.put({"ev": "token", "text": t}))
+        return (resp.choices[0].message.content or "") if resp.choices else ""
+
+    def work() -> None:
+        try:
+            draft, parsed, tries = _write_prompt(msgs, streamed, streamed_step)
+            q.put({"ev": "done", "data": _generate_done(source, draft, parsed, tries, t0)})
+        except Cancelled:
+            log(f"prompt generate: stopped by the user after {time.perf_counter() - t0:.1f}s")
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            q.put({"ev": "error", **_generate_failed(source, exc)})
+        finally:
+            q.put(None)
+
+    ctx = contextvars.copy_context()   # the audit events keep the user of the request
+    threading.Thread(target=ctx.run, args=(work,), daemon=True).start()
+
+    async def events():
+        yield json.dumps({"ev": "start", "provider": S.provider, "model": model}) + "\n"
+        try:
+            while True:
+                try:
+                    item = await asyncio.to_thread(q.get, True, 0.5)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    break
+                yield json.dumps(item, ensure_ascii=False) + "\n"
+        finally:
+            cancel.set()   # also when the page goes away: the model call is stopped
+
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
 
 
 @app.post("/api/prompts/examples")

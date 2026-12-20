@@ -4,6 +4,15 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-20
+
+### Added
+- **More detailed log.** Every call to a model provider writes a `llm →` line when it is sent (who asked, provider and model, messages, characters, tools, streamed) and a `llm ←` line when it answers (seconds, finish reason, tokens, characters of text, tool calls) or `llm ✗` with the error; tool runs also log the size of their result; ✨ Generate logs each try and step (`prompt generate: …`). New **Log detail** setting (Configuration → General, `INFRACHAT_LOG_LEVEL=info|debug`): *debug* adds every API request (path, status, time), the embedding calls and short previews of messages, replies, tool arguments and results, with secrets masked.
+- **✨ Generate and ✨ turn values into variables show what the model is doing**: a box with provider and model, time elapsed, the steps (asking, reply not a template, syntax errors, asking to fix) and the text as the model writes it, and **■ stop** to stop the call. API: `POST /api/prompts/generate` with `stream: true` answers NDJSON events (`start`, `step`, `token`, `done`, `error`).
+
+### Upgrade notes
+- New module `llmlog.py` (added to the `Dockerfile`). New optional variable `INFRACHAT_LOG_LEVEL` (default `info`).
+
 ## [1.16.0] - 2026-12-20
 
 ### Added

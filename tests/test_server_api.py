@@ -52,6 +52,24 @@ def test_streaming_setting(client, sv):
     assert sv.streaming_enabled() is False
 
 
+def test_log_level_setting(client, sv):
+    assert client.get("/api/config").json()["settings"]["log_level"] == "info"
+    assert client.put("/api/config/settings", json={"log_level": "debug"}).json()["settings"]["log_level"] == "debug"
+    assert sv.llmlog.debug() is True
+    assert client.put("/api/config/settings", json={"log_level": "loud"}).status_code == 400
+    assert client.put("/api/config/settings", json={"log_level": "info"}).json()["settings"]["log_level"] == "info"
+    assert "INFRACHAT_LOG_LEVEL" not in sv.cfg.ENV_PATH.read_text()   # the default is not written
+
+
+def test_api_requests_logged_at_debug(client, sv, monkeypatch, capsys):
+    client.get("/api/status")
+    assert "http: GET /api/status" not in capsys.readouterr().out
+    monkeypatch.setenv("INFRACHAT_LOG_LEVEL", "debug")
+    client.get("/api/status?q=private-search")
+    out = capsys.readouterr().out
+    assert "http: GET /api/status → 200 in" in out and "private-search" not in out
+
+
 def test_status_reports_the_version(client, sv):
     assert client.get("/api/status").json()["version"] == sv.VERSION != ""
 

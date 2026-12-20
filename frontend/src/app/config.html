@@ -341,6 +341,17 @@
           automatically; turn this off to always use normal requests.</p>
       </div>
       <div class="field">
+        <label for="s-loglvl">Log detail</label>
+        <select id="s-loglvl" class="short" [(ngModel)]="settings.log_level">
+          <option value="info">normal</option>
+          <option value="debug">debug (verbose)</option>
+        </select>
+        <p class="meta">What the container log (<span class="mono">docker logs</span>) shows. <i>Normal</i>: every call
+          to the model (who asked, model, size, time, tokens, tool calls) and every tool run. <i>Debug</i> adds every
+          API request and a short preview of the messages, of the replies and of the tool arguments and results
+          (passwords, tokens and keys masked): use it while looking into a problem. Applies at once.</p>
+      </div>
+      <div class="field">
         <label class="check"><input type="checkbox" [(ngModel)]="settings.router_heuristic"> Route requests with keywords first</label>
         <p class="meta">Choosing between Proxmox and Linux tools is done with a keyword heuristic, which is
           instant and needs no model call. When no keyword matches (or when this is turned off) the model is

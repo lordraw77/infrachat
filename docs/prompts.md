@@ -43,6 +43,10 @@ While you type, the server reads the text and the editor shows:
 
 **✨ turn values into variables** asks the chat model to rewrite the text with variables in place of the concrete values (hosts, services, paths, numbers): useful to turn a request that worked into a template. Check the result before saving. **🪄 make generic** does the same without the model (see below).
 
+While the model writes (✨ turn values into variables, ✨ Generate) a box shows **what it is doing**: the provider and model, the time elapsed, each step (*asking the model*, *the reply is not a template: asking again*, *template received: 3 variables, 1 syntax error*, *asking to fix the syntax*) and the text as the model writes it. Before the first words it says it is waiting: a local model on CPU, or one that thinks before answering, can take minutes. **■ stop** stops the model call and leaves the text unchanged.
+
+![The model writing a prompt](assets/screenshots/prompt-generating.png)
+
 ## Making a request generic
 
 **🪄 Make generic** on the 📚 page (or **🪄 make generic** in the editor) turns a request written for one host into a template for any host, **without the model**: it works with every model, a local one too, and takes no time. Paste the request — *create a VM on node pve-02 named web-07, 8 GB of RAM, IP 192.168.10.17/24, user admin / password…* — and InfraChat finds its concrete values:

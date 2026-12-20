@@ -15,6 +15,7 @@ The page has five tabs.
 | **Max tool-call rounds per request** | A *round* is one model response that calls tools. When the limit is reached the request stops with an error. It protects you from models that loop. Default `20`, allowed `1`-`200`. Variable: `INFRACHAT_MAX_TOOL_ROUNDS`. |
 | **Provider timeout** | How long to wait for the model provider before giving up, in seconds. For a streamed answer it is the longest silence between two pieces of text; for a plain request, the wait for the whole reply. Slow local models (CPU only, "thinking" models) may need more. Default `600` (10 minutes), allowed `10`-`86400`. Variable: `INFRACHAT_LLM_TIMEOUT`. Applies from the next request. |
 | **Stream the model output** | Show the answer token by token. If a provider or model rejects streaming (some do, especially together with tools) InfraChat falls back to a normal request on its own. Turn it off to always use normal requests. Variable: `INFRACHAT_STREAMING` (`1`/`0`). |
+| **Log detail** | What the container log shows. *Normal*: one line when each call to the model is sent (who asked, provider and model, messages, characters, tools, streamed or not) and one when it answers (seconds, finish reason, tokens, characters, tool calls) or fails, plus every tool run with its time and size. *Debug* also logs every API request (path and status, never the query string), the embedding calls, and a short preview of the last message, of the reply and of the tool arguments and results, with passwords, tokens and keys masked. Applies at once. Variable: `INFRACHAT_LOG_LEVEL` (`info`/`debug`). See [Reading the logs](troubleshooting.md#reading-the-logs). |
 | **Route requests with keywords first** | Deciding whether a request needs the Proxmox or the Linux tools is done with a keyword heuristic first: instant, no model call. Only when no keyword matches does the model classify the request. Turn it off to **always** ask the model (one extra call per message, but it understands phrasing the keywords miss). Variable: `INFRACHAT_ROUTER_HEURISTIC` (`1`/`0`). |
 | **Cache routing decisions and the model list** | Model routing answers are remembered and reused for the same request, and the model list is kept for 60 s. Shows the backend in use, entries, hits and misses, and a **Clear cache** button. Variable: `INFRACHAT_CACHE` (`1`/`0`). |
 | **Cache lifetime** | Seconds an entry is kept (default 3600). Variable: `INFRACHAT_CACHE_TTL`. |
@@ -133,6 +134,7 @@ Defaults are in parentheses.
 | `LLDAP_JWT_SECRET`, `LLDAP_KEY_SEED` | Secrets of the bundled lldap server |
 | `INFRACHAT_LLM_TIMEOUT` | Provider timeout in seconds (`600`) |
 | `INFRACHAT_STREAMING` | `1` to stream tokens, `0` to disable (`1`) |
+| `INFRACHAT_LOG_LEVEL` | Log detail: `info` or `debug` (`info`) |
 | `INFRACHAT_ROUTER_HEURISTIC` | `1` keyword routing first, `0` always ask the model (`1`) |
 | `INFRACHAT_CACHE` | `1` to enable the cache, `0` to disable (`1`) |
 | `INFRACHAT_CACHE_TTL` | Cache lifetime in seconds (`3600`) |

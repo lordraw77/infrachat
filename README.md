@@ -49,6 +49,7 @@ Browser (Angular)  ──►  server.py (FastAPI)  ──►  mcp_agent.py (rout
 | `directory.py` | LDAP: sign-in, user list, create/edit/delete users, passwords |
 | `web.py` | Internet tools for the model: web search (SearXNG), page reading, software versions (endoflife.date) |
 | `prompts.py` | Prompt library: `[variable]` parser, validation, rendering, make generic, generator request, example prompts |
+| `llmlog.py` | Log lines of every call to the model provider, log level (`INFRACHAT_LOG_LEVEL`) |
 | `store.py` | SQLite: login sessions and the append-only audit trail |
 | `cache.py` | Memory or Redis cache for routing decisions and the model list |
 | `frontend/` | Angular app (chat and configuration pages) |
@@ -140,6 +141,7 @@ All settings live in `.env` (see [.env.example](.env.example)) and can be edited
 | `INFRACHAT_MAX_TOOL_ROUNDS` | Max tool-call rounds per request before the agent is stopped (default `20`) |
 | `INFRACHAT_LLM_TIMEOUT` | Seconds to wait for the model provider (default `600`) |
 | `INFRACHAT_STREAMING` | `1` (default) streams the answer token by token, `0` disables it |
+| `INFRACHAT_LOG_LEVEL` | `info` (default): every model call and tool run in the log; `debug`: also API requests and masked previews |
 | `INFRACHAT_ALLOWED_ORIGINS` | Browser origins accepted behind a reverse proxy that rewrites `Host` |
 | `INFRACHAT_MEMORY`, `INFRACHAT_MEMORY_PROVIDER`, `INFRACHAT_MEMORY_MODEL` | Long-term memory on/off (default on) and the model that extracts facts |
 | `INFRACHAT_VISION_PROVIDER`, `INFRACHAT_VISION_MODEL`, `INFRACHAT_ATTACH_CHARS` | Model that reads attached images (default automatic) and characters of attached files per message |

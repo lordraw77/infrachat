@@ -450,6 +450,51 @@ def test_api_generate_failures(api, model, sv, monkeypatch):
     assert api.post("/api/prompts/generate", json={"goal": "x"}).status_code == 503
 
 
+def _events(r):
+    return [_json.loads(line) for line in r.text.splitlines() if line.strip()]
+
+
+def test_api_generate_streamed(api, model, sv, monkeypatch):
+    monkeypatch.setenv("INFRACHAT_STREAMING", "0")   # the fake model answers in one piece
+    bad = _json.dumps({**GOOD, "text": "logs of [host:server]"})
+    seen = model(bad, _json.dumps(GOOD))
+    r = api.post("/api/prompts/generate", json={"goal": "nginx errors", "stream": True})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/x-ndjson")
+    ev = _events(r)
+    assert ev[0] == {"ev": "start", "provider": sv.S.provider, "model": "fake-model"}
+    steps = [e["text"] for e in ev if e["ev"] == "step"]
+    assert steps[0] == "asking fake-model to write the template"
+    assert any("1 syntax errors" in t for t in steps) and "asking to fix the syntax of the variables" in steps
+    assert ev[-1]["ev"] == "done" and ev[-1]["data"]["errors"] == [] and ev[-1]["data"]["prompt"]["name"] == "Nginx errors"
+    assert len(seen) == 2
+    row = sv.store.STORE.execute("SELECT detail FROM audit WHERE category='prompt' ORDER BY id DESC LIMIT 1")[0]
+    assert _json.loads(row["detail"])["tries"] == 2
+
+
+def test_api_generate_streams_the_tokens(api, sv, monkeypatch):
+    import types
+    ns = types.SimpleNamespace
+    text = _json.dumps(GOOD)
+
+    def create(**kw):
+        assert kw.get("stream")
+        return iter([ns(choices=[ns(delta=ns(content=text[i:i + 20], tool_calls=None))], usage=None)
+                     for i in range(0, len(text), 20)])
+    monkeypatch.setattr(sv.S, "llm", ns(chat=ns(completions=ns(create=create))), raising=False)
+    monkeypatch.setattr(sv.S, "model", "fake-model", raising=False)
+    ev = _events(api.post("/api/prompts/generate", json={"goal": "x", "stream": True}))
+    assert "".join(e["text"] for e in ev if e["ev"] == "token") == text
+    assert ev[-1]["ev"] == "done"
+
+
+def test_api_generate_streamed_error(api, model, sv, monkeypatch):
+    monkeypatch.setenv("INFRACHAT_STREAMING", "0")
+    model("sorry, I cannot", "still no")
+    ev = _events(api.post("/api/prompts/generate", json={"goal": "x", "stream": True}))
+    assert ev[-1]["ev"] == "error" and "did not answer with a template" in ev[-1]["error"]
+    assert any("asking to answer with the JSON object only" in e.get("text", "") for e in ev)
+
+
 def test_examples_are_valid():
     names = set()
     for ex in prompts.EXAMPLES:

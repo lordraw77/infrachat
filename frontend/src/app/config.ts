@@ -91,7 +91,7 @@ export class ConfigPage {
   tab = signal<ConfigTab>(this.loadTab());
   authForm = { enabled: true, url: '', base_dn: '', users_dn: '', bind_dn: '', bind_password: '', flavor: 'lldap', lldap_url: '',
     registration: true, session_minutes: '720' };
-  settings = { max_tool_rounds: '', llm_timeout: '', allowed_origins: '', streaming: true, router_heuristic: true,
+  settings = { max_tool_rounds: '', llm_timeout: '', allowed_origins: '', streaming: true, log_level: 'info', router_heuristic: true,
     cache_enabled: true, cache_ttl: '', redis_url: '', memory_enabled: true, memory_provider: '', memory_model: '', memory_embed_model: '', memory_facts: '', memory_chars: '', memory_chunk: '', attach_chars: '', history_chars: '', web_search: false, software_versions: false, searxng_url: '', web_proxy: '', web_ca_bundle: '', vision_provider: '', vision_model: '' };
 
   chat = { provider: '', model: '' };
@@ -191,7 +191,7 @@ export class ConfigPage {
     const a = c.auth;
     this.authForm = { enabled: a.enabled, url: a.url, base_dn: a.base_dn, users_dn: a.users_dn, bind_dn: a.bind_dn, bind_password: '',
       flavor: a.flavor, lldap_url: a.lldap_url, registration: a.registration, session_minutes: String(a.session_minutes) };
-    this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), llm_timeout: String(c.settings.llm_timeout), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming,
+    this.settings = { max_tool_rounds: String(c.settings.max_tool_rounds), llm_timeout: String(c.settings.llm_timeout), allowed_origins: c.settings.allowed_origins, streaming: c.settings.streaming, log_level: c.settings.log_level,
       router_heuristic: c.settings.router_heuristic, cache_enabled: c.settings.cache.enabled,
       cache_ttl: String(c.settings.cache.ttl), redis_url: c.settings.cache.redis_url,
       memory_enabled: c.settings.memory.enabled, memory_provider: c.settings.memory.provider, memory_model: c.settings.memory.model, memory_embed_model: c.settings.memory.embed_model,

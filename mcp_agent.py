@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import cache
+import llmlog
 from dotenv import load_dotenv
 from openai import OpenAI
 
@@ -219,7 +220,7 @@ def build_client(provider: str) -> tuple[OpenAI, str]:
             client = OpenAI(base_url=base_url, api_key=api_key, max_retries=1)
     else:
         client = OpenAI(base_url=base_url, api_key=api_key, max_retries=1)
-    return wrap_if_nvidia(provider, client, api_key), model
+    return llmlog.wrap(wrap_if_nvidia(provider, client, api_key), provider), model
 
 
 # ── MCP stdio client (JSON-RPC over docker) ─────────────────────────────────────

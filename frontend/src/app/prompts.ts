@@ -1,6 +1,6 @@
-import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ApiError, ApiService, ChatMode, GenericCandidate, GenericChoice, PromptIssue, PromptToFill, PromptVar, SavedPrompt } from './api.service';
+import { ApiError, ApiService, ChatMode, GeneratedPrompt, GenericCandidate, GenericChoice, PromptGenEvent, PromptIssue, PromptToFill, PromptVar, SavedPrompt } from './api.service';
 
 type Values = Record<string, string | string[]>;
 
@@ -193,13 +193,69 @@ export class PromptFill {
 }
 
 
+/** What the model is doing while it writes a prompt: shown in a box with the steps and the text as it arrives. */
+export interface GenLive {
+  where: 'library' | 'editor';
+  title: string;
+  model: string;
+  t0: number;
+  steps: { at: number; text: string }[];
+  out: string;
+}
+
+/** The box shown while the chat model writes a prompt: model, time, steps, the text written so far, a stop button. */
+@Component({
+  selector: 'app-prompt-gen-progress',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="card pprogress" role="status" aria-live="polite">
+      <div class="row">
+        <b>⏳ {{ live().title }}</b>
+        <span class="meta">{{ live().model || 'connecting…' }} · {{ secs(now()) }}</span>
+        <span class="grow"></span>
+        <button type="button" class="mini danger" (click)="stop.emit()" title="Stop the model call: nothing is changed">■ stop</button>
+      </div>
+      @if (live().steps.length) {
+        <ol class="psteps meta">
+          @for (s of live().steps; track $index) { <li><span class="mono">+{{ secs(s.at) }}</span> {{ s.text }}</li> }
+        </ol>
+      }
+      @if (live().out) {
+        <pre class="mono res pgenout">{{ tail() }}</pre>
+        <div class="meta">{{ live().out.length }} characters written by the model</div>
+      } @else {
+        <div class="meta">waiting for the first words of the model: a local model on CPU, or a model that thinks before
+          answering, can take minutes before it starts writing</div>
+      }
+    </div>`,
+})
+export class PromptGenProgress {
+  live = input.required<GenLive>();
+  stop = output<void>();
+  now = signal(Date.now());
+  /** The end of the text: the model writes at the bottom. */
+  tail = computed(() => { const o = this.live().out; return o.length > 2000 ? '…' + o.slice(-2000) : o; });
+
+  constructor() {
+    const t = setInterval(() => this.now.set(Date.now()), 1000);
+    inject(DestroyRef).onDestroy(() => clearInterval(t));
+  }
+
+  /** Seconds since the start, from an absolute time in ms. */
+  secs(at: number) {
+    const s = Math.max(0, Math.round((at - this.live().t0) / 1000));
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+  }
+}
+
+
 interface PromptForm { name: string; description: string; tags: string; mode: '' | ChatMode; private: boolean; text: string }
 const emptyForm = (text = ''): PromptForm => ({ name: '', description: '', tags: '', mode: '', private: true, text });
 
 /** 📚 The prompt library: saved prompts with [variables], to recall in the chat with "/" or the 📚 button. */
 @Component({
   selector: 'app-prompts',
-  imports: [FormsModule],
+  imports: [FormsModule, PromptGenProgress],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="cfg prompts">
@@ -231,8 +287,8 @@ const emptyForm = (text = ''): PromptForm => ({ name: '', description: '', tags:
           <div class="row">
             <button type="button" class="primary" [disabled]="generating() || !goal.trim()" (click)="generate()">{{ generating() ? '⏳ writing…' : '✨ Generate' }}</button>
             <button type="button" [disabled]="generating()" (click)="gen.set(false)">Cancel</button>
-            @if (generating()) { <span class="meta">one call to the chat model: it can take a while with a local model</span> }
           </div>
+          @if (live(); as l) { @if (l.where === 'library') { <app-prompt-gen-progress [live]="l" (stop)="stopGenerate()" /> } }
         </div>
       }
       @if (msg(); as m) { <div class="note" [class.bad]="!m.ok">{{ m.text }}</div> }
@@ -293,8 +349,9 @@ const emptyForm = (text = ''): PromptForm => ({ name: '', description: '', tags:
           <button type="button" class="mini" [disabled]="busy() || generating() || !f.text.trim()" (click)="variablize()"
             title="The chat model replaces the concrete values of the text (hosts, services, paths, numbers) with [variables]">{{ generating() ? '⏳ writing…' : '✨ turn values into variables' }}</button>
         </div>
+        @if (live(); as l) { @if (l.where === 'editor') { <app-prompt-gen-progress [live]="l" (stop)="stopGenerate()" /> } }
         <label class="meta">
-          <textarea #text name="text" class="mono ptext" rows="10" [(ngModel)]="f.text" (ngModelChange)="parseSoon()"
+          <textarea #text name="text" class="mono ptext" rows="10" [(ngModel)]="f.text" (ngModelChange)="parseSoon()" [readonly]="generating()"
             placeholder="Check the disks of [hosts+:@server] and list the mounts above [pct:number=80]% full"></textarea></label>
         <details class="meta">
           <summary>variable syntax</summary>
@@ -444,6 +501,9 @@ export class PromptsPage {
   goal = '';
   generating = signal(false);
   genNote = signal('');
+  /** The model call in progress (✨ Generate, ✨ turn values into variables), shown in a box. */
+  live = signal<GenLive | null>(null);
+  private genAbort?: AbortController;
 
   // 🪄 Make generic
   private gdlg = viewChild<ElementRef<HTMLDialogElement>>('gdlg');
@@ -518,6 +578,7 @@ export class PromptsPage {
 
   closeEditor() {
     if (this.busy()) return;
+    this.stopGenerate();
     const d = this.dlg()?.nativeElement;
     if (d?.open) d.close();
     this.editing.set(null);
@@ -561,13 +622,56 @@ export class PromptsPage {
     }
   }
 
+  /** One model call that writes a prompt, streamed into the box; null when the user stopped it. */
+  private async writeLive(b: { goal?: string; message?: string }, where: GenLive['where'], title: string): Promise<GeneratedPrompt | null> {
+    const ctl = new AbortController();
+    this.genAbort = ctl;
+    this.generating.set(true);
+    let cur: GenLive = { where, title, model: '', t0: Date.now(), steps: [], out: '' };
+    this.live.set(cur);
+    let pending = '', flush: ReturnType<typeof setTimeout> | undefined, gap = false;
+    const show = () => { flush = undefined; cur = { ...cur, out: cur.out + pending }; pending = ''; this.live.set(cur); };
+    const onEvent = (e: PromptGenEvent) => {
+      if (ctl.signal.aborted) return;
+      if (e.ev === 'token') {
+        if (gap) { pending += '\n\n· · · next reply · · ·\n\n'; gap = false; }
+        pending += e.text;
+        flush ??= setTimeout(show, 120);   // a few updates per second, not one per token
+        return;
+      }
+      if (pending) { clearTimeout(flush); show(); }
+      if (e.ev === 'start') cur = { ...cur, model: `${e.provider} · ${e.model}` };
+      else if (e.ev === 'step') { cur = { ...cur, steps: [...cur.steps, { at: Date.now(), text: e.text }] }; if (cur.out) gap = true; }
+      this.live.set(cur);
+    };
+    try {
+      return await this.api.generatePromptLive(b, onEvent, ctl.signal);
+    } catch (e) {
+      if (ctl.signal.aborted) return null;
+      throw e;
+    } finally {
+      clearTimeout(flush);
+      if (this.genAbort === ctl) { this.genAbort = undefined; this.generating.set(false); this.live.set(null); }
+    }
+  }
+
+  /** ■ stop: the model call is stopped on the server too; nothing is changed. */
+  stopGenerate() {
+    const ctl = this.genAbort;
+    if (!ctl) return;
+    ctl.abort();
+    this.genAbort = undefined;
+    this.generating.set(false);
+    this.live.set(null);
+  }
+
   /** ✨ Generate: the model writes a prompt from the description; the editor opens with it, not saved. */
   async generate() {
     if (!this.goal.trim()) return;
-    this.generating.set(true);
     this.msg.set(null);
     try {
-      const r = await this.api.generatePrompt({ goal: this.goal });
+      const r = await this.writeLive({ goal: this.goal }, 'library', 'The model is writing the prompt');
+      if (!r) { this.msg.set({ ok: true, text: 'Stopped: no prompt written' }); return; }
       this.gen.set(false);
       this.goal = '';
       this.editing.set(null);
@@ -575,22 +679,21 @@ export class PromptsPage {
       this.openEditor({});
       this.genNote.set(`written by ${r.model}: check it before saving`);
     } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
-    finally { this.generating.set(false); }
   }
 
   /** ✨ In the editor: the concrete values of the text become [variables]. Fields already filled in are kept. */
   async variablize() {
-    this.generating.set(true);
     this.dlgMsg.set('');
+    this.genNote.set('');
     try {
-      const r = await this.api.generatePrompt({ message: this.f.text });
+      const r = await this.writeLive({ message: this.f.text }, 'editor', 'The model is turning the values into [variables]');
+      if (!r) { this.genNote.set('stopped: the text is unchanged'); return; }
       this.f = { ...this.f, text: r.prompt.text, name: this.f.name.trim() || r.prompt.name,
         description: this.f.description.trim() || r.prompt.description, tags: this.f.tags.trim() || r.prompt.tags,
         mode: this.f.mode || r.prompt.mode };
       this.genNote.set(`rewritten by ${r.model}: check it before saving`);
       await this.parseNow();
     } catch (e) { this.dlgMsg.set((e as Error).message); }
-    finally { this.generating.set(false); }
   }
 
   /** 🪄 Open "make generic" on a text; `form` and `editing` when it comes from the editor (saving edits that prompt). */

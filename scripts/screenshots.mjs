@@ -99,6 +99,14 @@ const configTab = async (page, label) => { await page.click(`.tab:has-text("${la
   await page.fill('.pgeneric input[name=gname]', 'Create a cloud-init VM');
   await shot(page, 'prompt-generic');
   await page.click('.pgeneric button:has-text("Cancel")');
+  // ✨ Generate: the box with the steps and the text the model is writing
+  await page.click('button:has-text("✨ Generate")');
+  await page.fill('.pgen textarea', 'check that the backups of a VM are recent and that the backup storage is not full');
+  await page.click('.pgen button.primary');
+  await page.waitForFunction(() => (document.querySelector('.pprogress .pgenout')?.textContent ?? '').length > 160);
+  await shot(page, 'prompt-generating');
+  await page.waitForSelector('.pdialog[open] .pvtable', { timeout: 30000 });
+  await page.click('.pdialog button:has-text("Cancel")');
   await page.click('button.navbtn:has-text("Chat")');
   await page.click('button:has-text("New conversation")');
   await page.locator('textarea').click();

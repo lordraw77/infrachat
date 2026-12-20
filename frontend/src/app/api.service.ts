@@ -34,7 +34,7 @@ export interface Config {
     token_id: string; password_set: boolean; token_secret_set: boolean;
   };
   linux: { image: string };
-  settings: { max_tool_rounds: number; default_max_tool_rounds: number; llm_timeout: number; default_llm_timeout: number; allowed_origins: string; streaming: boolean;
+  settings: { max_tool_rounds: number; default_max_tool_rounds: number; llm_timeout: number; default_llm_timeout: number; allowed_origins: string; streaming: boolean; log_level: 'info' | 'debug';
     router_heuristic: boolean;
     memory: { enabled: boolean; provider: string; model: string; embed_model: string; providers: string[]; facts: number; chars: number;
       default_facts: number; default_chars: number; chunk: string; chunk_now: number };
@@ -133,6 +133,15 @@ export interface PromptVar {
 }
 export interface PromptIssue { line: number; message: string }
 export interface PromptParse { variables: PromptVar[]; errors: PromptIssue[]; warnings: PromptIssue[] }
+export type GeneratedPrompt = PromptParse & {
+  prompt: { name: string; description: string; tags: string; mode: '' | ChatMode; text: string }; model: string };
+/** What the server says while the model writes a prompt (`done` and `error` end the stream). */
+export type PromptGenEvent =
+  | { ev: 'start'; provider: string; model: string }
+  | { ev: 'step'; text: string }
+  | { ev: 'token'; text: string }
+  | { ev: 'done'; data: GeneratedPrompt }
+  | { ev: 'error'; error: string };
 export interface SavedPrompt {
   id: number; name: string; text: string; description: string; tags: string; mode: '' | ChatMode;
   variables: PromptVar[]; private: boolean; author: string; uses: number; last_used: number | null; created: number; updated: number;
@@ -261,8 +270,39 @@ export class ApiService {
   renderPrompt = (b: { id?: number; text?: string; values: Record<string, string | string[]> }) =>
     this.send<{ text: string; mode: '' | ChatMode; prompt?: { id: number; name: string } }>('POST', '/api/prompts/render', b);
   /** A template written by the chat model (not saved): from a description, or from a message sent in the chat. */
-  generatePrompt = (b: { goal?: string; message?: string }) => this.send<PromptParse & {
-    prompt: { name: string; description: string; tags: string; mode: '' | ChatMode; text: string }; model: string }>('POST', '/api/prompts/generate', b);
+  generatePrompt = (b: { goal?: string; message?: string }) => this.send<GeneratedPrompt>('POST', '/api/prompts/generate', b);
+  /** The same, streamed: `onEvent` gets what is happening (steps, the text the model writes) until the result.
+   *  Aborting `signal` stops the model call on the server. */
+  async generatePromptLive(b: { goal?: string; message?: string }, onEvent: (e: PromptGenEvent) => void,
+                           signal: AbortSignal): Promise<GeneratedPrompt> {
+    const r = await fetch('/api/prompts/generate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...b, stream: true }), signal,
+    });
+    if (r.status === 401) this.unauthorized.set(true);
+    if (!r.ok || !r.body) {
+      const e = await r.json().catch(() => ({}));
+      throw new Error(e.error ?? `HTTP ${r.status}`);
+    }
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k: number;
+      while ((k = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, k).trim();
+        buf = buf.slice(k + 1);
+        if (!line) continue;
+        const e = JSON.parse(line) as PromptGenEvent;
+        if (e.ev === 'done') return e.data;
+        if (e.ev === 'error') throw new Error(e.error);
+        onEvent(e);
+      }
+    }
+    throw new Error('the server closed the connection before the prompt was written');
+  }
   /** 🪄 The concrete values of a text turned into [variables], with the choices made in the preview. */
   generalizePrompt = (b: { text: string; overrides?: Record<string, GenericChoice>; extra?: string[] }) =>
     this.send<PromptParse & { text: string; candidates: GenericCandidate[] }>('POST', '/api/prompts/generalize', b);

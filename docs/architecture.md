@@ -16,6 +16,7 @@ Browser (Angular)  --HTTP/SSE-->  server.py (FastAPI)  ---->  mcp_agent.py (rout
 | `memory.py` | The long-term [memory](memory.md): facts and entities (graph), recipes, documents, the background extractor and the memory tools of the chat model. |
 | `prompts.py` | The [prompt library](prompts.md): the `[variable]` parser (required / optional, types, defaults), validation, rendering, 🪄 make generic (concrete values to variables, without the model), the generator's request to the model and the example prompts. |
 | `hosts.py` | Per-host history from the audit trail: the hosts each tool call acted on, change detection, the `host_history` tool. |
+| `llmlog.py` | Wraps every provider client made by `build_client`: one log line per model call sent and one per reply (or error), with caller, model, size, time, tokens and tool calls; at `INFRACHAT_LOG_LEVEL=debug` also masked previews and the embedding calls. |
 | `web.py` | Internet for the model: `web_search` (SearXNG), `web_fetch` (public pages as text, local network refused), `software_versions` (endoflife.date). |
 | `reports.py` | Incident / change report of a chat: the request to the model and the tool-call timeline. |
 | `attachments.py` | Files and images attached to a message: text extraction (text, PDF, Word) and image reading with a vision model. |
@@ -101,7 +102,7 @@ All routes are under `/api`. Write requests need a matching `Origin` (see [Rever
 | `POST /prompts/parse` | `{text}` → `{variables, errors, warnings}` (errors and warnings with their `line`): the editor's live view and the check of a message typed in the chat |
 | `POST /prompts/render` | `{id, values}` (a saved prompt, counted as a use) or `{text, values}` → `{text, mode}`; missing or invalid values: `422` with `fields: {name: problem}` |
 | `GET /prompts/choices` | What `@server` and `@vm` variables offer: the SSH servers and the VMs / containers known to the memory |
-| `POST /prompts/generate` | `{goal}` or `{message}` → a prompt written by the chat model (not saved), with its `variables` and remaining `errors` |
+| `POST /prompts/generate` | `{goal}` or `{message}` → a prompt written by the chat model (not saved), with its `variables` and remaining `errors`. With `stream: true` the answer is NDJSON (`application/x-ndjson`), one event per line: `start` (provider, model), `step` (what is happening), `token` (text written by the model), then `done` (`data` = the result) or `error`; closing the connection stops the model call |
 | `POST /prompts/generalize` | 🪄 Make generic, without the model: `{text, overrides: {id: {use, name, default}}, extra: [values]}` → `{text, candidates: [{id, name, value, type, kind, line, count, use, default, can_default, required, secret, note}], variables, errors, warnings}`; a password is masked in `value`; the `id` is stable for the same value. Nothing is stored or audited |
 | `POST /prompts/examples` | Add the example prompts not in the library yet (shared) |
 | `GET /prompts/export`, `POST /prompts/import` | Download the prompts you can see as JSON; add the prompts of such a file (`{added, skipped: [{name, reason}]}`) |

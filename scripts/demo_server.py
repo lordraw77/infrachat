@@ -195,8 +195,17 @@ class DemoLLM:
                        ("Check the last backup of [vm:@vm]: date, size and storage. Flag it if it is older than "
                         "[max_age_days:number=2] days, and show how full the backup storage is.\n"
                         "Only the storage: [storage?]")}
+        if kw.get("stream"):   # the page shows the template as it is written
+            return DemoLLM._slowly(json.dumps(tpl, indent=1))
         msg = types.SimpleNamespace(content=json.dumps(tpl), tool_calls=None)
         return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)], usage=None)
+
+    @staticmethod
+    def _slowly(text: str):
+        for i in range(0, len(text), 6):
+            time.sleep(0.05)
+            yield chunk(text[i:i + 6])
+        yield chunk(None, choices=False, usage=types.SimpleNamespace(prompt_tokens=903, completion_tokens=148))
 
     def _stream(self, kw):
         usage = types.SimpleNamespace(prompt_tokens=412, completion_tokens=96)

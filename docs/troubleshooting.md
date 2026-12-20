@@ -66,13 +66,19 @@ InfraChat prints timestamped diagnostic lines (`docker compose logs -f infrachat
 ```
 10:13:40 [infrachat] chat: request received (chat 3f2a, streaming=on)
 10:13:40 [infrachat] turn: routed to ['proxmox']
-10:13:40 [infrachat] tool: list_vms called
-10:13:40 [infrachat] tool: list_vms finished in 0.1s
+10:13:40 [infrachat] llm → chat_completion · ollama/qwen3:14b · 6 messages, 18.2k chars, 42 tools, streamed
+10:13:41 [infrachat] llm   chat_completion · first text after 1.0s
+10:13:41 [infrachat] llm ← chat_completion · 1.1s · finish tool_calls · 5210 in / 31 out tokens · 0 chars of text · tool calls: list_vms
+10:13:41 [infrachat] tool: list_vms called — list the VMs of the cluster
+10:13:41 [infrachat] tool: list_vms finished in 0.1s, 2.4k chars
 10:13:42 [infrachat] llm: first token after 1.2s
 10:13:49 [infrachat] llm: stream done in 8.9s — 127 chunks, 116 text deltas, 0 tool calls
 10:13:49 [infrachat] chat: stream closed (116 token events sent to the client)
 ```
 
+- Every call to a model provider has a `llm →` line when it is sent and a `llm ←` line when it answers (or `llm ✗` with the error): the name after the arrow says who asked (`chat_completion` for the chat, `_route_request` for the router, `prompts_generate` for ✨ Generate, the memory extractor, the report…), then the time, the finish reason (`length` = the answer was cut by the model's limit) and the tokens.
+- A ✨ Generate or ✨ turn values into variables that seems stuck: look for the `prompt generate:` lines (each try, *the reply is not a template*, *syntax errors*, *done*), and for an `llm →` without its `llm ←` (the model is still working).
+- **More detail**: set *Log detail* to *debug* (Configuration → General, or `INFRACHAT_LOG_LEVEL=debug`): every API request with its status and time, the embedding calls, and a short preview of the last message, of each reply, of the tool arguments and of the tool results, with secrets masked. It applies at once; set it back to *normal* afterwards.
 - A long gap before `routed to` is the routing call; before `first token` it is the model itself (a slow or CPU-only local model).
 - `no text deltas` means the model answered without streaming text; `falling back` means the server rejected streaming.
 - The browser console (F12) also prints `[infrachat] first token at +…s` and `answer at +…s`.
