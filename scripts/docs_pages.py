@@ -23,6 +23,7 @@ PAGES = [
     ("docs/configuration.md", "Configuration", "Configuration", "configuration.html"),
     ("docs/authentication.md", "Authentication and users", "Authentication", "authentication.html"),
     ("docs/memory.md", "Memory", "Memory", "memory.html"),
+    ("docs/prompts.md", "Prompts", "Prompts", "prompts.html"),
     ("docs/audit.md", "Audit trail", "Audit-Trail", "audit.html"),
     ("docs/reverse-proxy.md", "Reverse proxy", "Reverse-Proxy", "reverse-proxy.html"),
     ("docs/security.md", "Security", "Security", "security.html"),

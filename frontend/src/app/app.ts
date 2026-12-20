@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
-import { ApiService, Approval, AuthConfig, ChatEvent, ChatFile, ChatInfo, ChatMode, MemRef, MemUsed, Prefs, Status, Upload, User } from './api.service';
+import { ApiService, Approval, AuthConfig, ChatEvent, ChatFile, ChatInfo, ChatMode, MemRef, MemUsed, Prefs, PromptToFill, SavedPrompt, Status, Upload, User } from './api.service';
 import { md } from './markdown';
 import { ConfigPage } from './config';
 import { LoginPage } from './login';
@@ -8,6 +8,7 @@ import { UsersPage } from './users';
 import { AuditPage } from './audit';
 import { MemoryPage } from './memory';
 import { HostsPage } from './hosts';
+import { PromptFill, PromptsPage } from './prompts';
 
 interface Item {
   kind: 'user' | 'bot' | 'err' | 'step' | 'meta' | 'memory' | 'approval';
@@ -109,7 +110,7 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random
 @Component({
   selector: 'app-root',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ConfigPage, LoginPage, ProfilePage, UsersPage, AuditPage, MemoryPage, HostsPage],
+  imports: [ConfigPage, LoginPage, ProfilePage, UsersPage, AuditPage, MemoryPage, HostsPage, PromptsPage, PromptFill],
   templateUrl: './app.html',
 })
 export class App {
@@ -162,7 +163,7 @@ export class App {
   readonly sizeLabel = sizeLabel;
   theme = signal<Theme>(this.loadTheme());
   themeLabel = computed(() => THEME_LABEL[this.theme()]);
-  view = signal<'chat' | 'config' | 'profile' | 'users' | 'audit' | 'memory' | 'hosts'>('chat');
+  view = signal<'chat' | 'config' | 'profile' | 'users' | 'audit' | 'memory' | 'hosts' | 'prompts'>('chat');
   /** Memory facts marked wrong from the 🧠 list of a request. */
   wrongFacts = signal<ReadonlySet<number>>(new Set());
   authCfg = signal<AuthConfig | null>(null);
@@ -193,6 +194,7 @@ export class App {
     .filter(m => m.kind === 'user' || m.kind === 'bot' || m.kind === 'err'));
   private log = viewChild<ElementRef<HTMLElement>>('log');
   private input = viewChild<ElementRef<HTMLTextAreaElement>>('input');
+  private paletteInput = viewChild<ElementRef<HTMLInputElement>>('paletteInput');
 
   constructor() {
     effect(() => {
@@ -475,7 +477,7 @@ export class App {
     this.report.set(null);
     this.draft.set('Save the fix or configuration done in this conversation as a recipe with recipe_save: generic, with '
       + '{{parameters}} instead of host-specific values, the exact commands and files, and how to verify it.');
-    setTimeout(() => this.submit());
+    setTimeout(() => this.submit(true));
   }
 
   /** Start a request in a new conversation (from another page: a recipe to apply to servers, a report…). */
@@ -483,7 +485,7 @@ export class App {
     this.view.set('chat');
     this.newChat();
     this.draft.set(text);
-    setTimeout(() => this.submit());
+    setTimeout(() => this.submit(true));   // written by the app: its brackets are not variables
   }
 
   newChat() {
@@ -532,6 +534,8 @@ export class App {
   fileUrl(f: ChatFile) { return `/api/chats/${this.sid()}/files/${f.id}`; }
 
   onKey(ev: KeyboardEvent) {
+    if (this.palette() && this.paletteFromSlash && this.paletteKey(ev)) return;
+    if (ev.key === 'Escape' && this.fill()) { ev.preventDefault(); this.closeFill(); return; }
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); this.submit(); }
   }
 
@@ -540,14 +544,141 @@ export class App {
     this.draft.set(a.value);
     a.style.height = 'auto';
     a.style.height = Math.min(a.scrollHeight, 200) + 'px';
+    // "/" at the start of a one-line message searches the prompt library
+    if (/^\/[^\n]*$/.test(a.value)) {
+      this.paletteFromSlash = true;
+      this.palette.set(true);
+      this.paletteSearch(a.value.slice(1));
+    } else if (this.palette() && this.paletteFromSlash) {
+      this.palette.set(false);
+    }
   }
 
-  async submit() {
+  // ── prompt library: the palette (📚 or "/"), the fill panel, saving a message ──
+  fill = signal<PromptToFill | null>(null);
+  palette = signal(false);
+  paletteQ = signal('');
+  paletteItems = signal<SavedPrompt[]>([]);
+  paletteIdx = signal(0);
+  /** Text for a new prompt in the 📚 page (a message saved with "save as prompt"). */
+  promptDraft = signal<string | null>(null);
+  private paletteFromSlash = false;
+  private paletteTimer?: ReturnType<typeof setTimeout>;
+  private checking = false;
+
+  private async loadPalette(q: string) {
+    try {
+      const r = await this.api.prompts(q);
+      if (q !== this.paletteQ()) return;   // a newer search follows
+      this.paletteItems.set(r.prompts.slice(0, 8));
+      this.paletteIdx.set(0);
+    } catch { this.paletteItems.set([]); }
+  }
+
+  togglePalette() {
+    if (this.palette()) { this.closePalette(); return; }
+    this.paletteFromSlash = false;
+    this.palette.set(true);
+    this.paletteQ.set('');
+    this.loadPalette('');
+    setTimeout(() => this.paletteInput()?.nativeElement.focus());
+  }
+
+  paletteSearch(q: string) {
+    this.paletteQ.set(q);
+    clearTimeout(this.paletteTimer);
+    this.paletteTimer = setTimeout(() => this.loadPalette(q), 150);
+  }
+
+  /** Arrows, Enter and Esc in the palette (its search box, or the message box while it starts with "/"). */
+  paletteKey(ev: KeyboardEvent): boolean {
+    const items = this.paletteItems(), n = items.length;
+    switch (ev.key) {
+      case 'ArrowDown': if (!n) return false; this.paletteIdx.update(i => (i + 1) % n); break;
+      case 'ArrowUp': if (!n) return false; this.paletteIdx.update(i => (i - 1 + n) % n); break;
+      case 'Enter': if (!n || ev.shiftKey || ev.isComposing) return false; this.choosePrompt(items[this.paletteIdx()] ?? items[0]); break;
+      case 'Escape': this.closePalette(); break;
+      default: return false;
+    }
+    ev.preventDefault();
+    return true;
+  }
+
+  closePalette() {
+    this.palette.set(false);
+    this.input()?.nativeElement.focus();
+  }
+
+  private setComposer(text: string) {
+    this.draft.set(text);
+    const ta = this.input()?.nativeElement;
+    if (!ta) return;
+    ta.value = text;
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(ta.scrollHeight, 200) + 'px';
+    ta.focus();
+  }
+
+  choosePrompt(p: SavedPrompt) {
+    if (this.paletteFromSlash) this.setComposer('');
+    this.palette.set(false);
+    this.paletteFromSlash = false;
+    this.fill.set({ id: p.id, name: p.name, text: p.text, mode: p.mode, variables: p.variables });
+  }
+
+  /** ▶ use, from the 📚 page. */
+  usePrompt(p: SavedPrompt) {
+    this.view.set('chat');
+    this.choosePrompt(p);
+  }
+
+  sendFilled(r: { text: string; mode: '' | ChatMode }) {
+    this.fill.set(null);
+    this.draft.set(r.text);
+    this.submit(true, r.mode || undefined);
+  }
+
+  editFilled(r: { text: string; mode: '' | ChatMode }) {
+    this.fill.set(null);
+    if (r.mode) this.mode.set(r.mode);   // for this message: the saved preference is not changed
+    this.setComposer(r.text);
+  }
+
+  sendAsTyped() {
+    this.fill.set(null);
+    this.submit(true);
+  }
+
+  closeFill() {
+    this.fill.set(null);
+    this.input()?.nativeElement.focus();
+  }
+
+  saveAsPrompt(text: string) {
+    this.promptDraft.set(text);
+    this.view.set('prompts');
+  }
+
+  /** Send the message. `raw`: send it as it is, without looking for [variables] (already filled, or written by the
+   *  app). `mode`: the mode of a saved prompt, for this request only. */
+  async submit(raw = false, mode?: ChatMode) {
     this.stick = true;
     const text = this.draft().trim();
     const files = this.uploads();
     const st = this.cur(), id = this.sid();
-    if ((!text && !files.length) || st.busy()) return;
+    if ((!text && !files.length) || st.busy() || this.checking) return;
+    if (!raw && text.includes('[')) {
+      this.checking = true;
+      try {
+        const r = await this.api.parsePrompt(text);
+        if (r.variables.length || r.errors.length) {
+          this.fill.set({ name: '', text, mode: '', variables: r.variables, errors: r.errors });
+          return;
+        }
+      } catch { /* the check is a convenience: if it fails the message is sent as typed */ }
+      finally { this.checking = false; }
+    }
+    this.fill.set(null);
     this.uploads.set([]);
     const ta = this.input()?.nativeElement;
     if (ta) { ta.value = ''; ta.style.height = 'auto'; }
@@ -562,7 +693,7 @@ export class App {
       this.handle(e, st);
       this.notify(e, id);
       if (e.ev === 'user') this.loadChats();   // the new chat shows up in the history, marked as running
-    }, files, this.mode()));
+    }, files, mode ?? this.mode()));
   }
 
   private handle(e: ChatEvent, st: ChatState) {

@@ -27,6 +27,7 @@ InfraChat is a web UI (Angular + FastAPI) in front of an LLM agent that talks to
 - **Multi-user**: LDAP sign-in (a light LDAP server, lldap, is part of the compose file; any LDAP server works), self-registration from the portal, a user-management page, profile and password change. No internal permissions: if you can sign in you can do everything
 - **Files and images in the chat**: attach (📎, paste or drop) logs, configs, PDF, Word files and screenshots; text is added to the message, images are read by a vision model (e.g. `qwen3-vl` on Ollama), so any chat model can use them
 - **Long-term memory**: facts about your infrastructure (IPs, DNS, proxies, roles, services, config paths) learned from the conversations, including the old ones, and given to the model when a request mentions them; shared or private, editable, with a graph view; **recipes** (reusable configuration procedures the model writes and replays on other servers) and **documents** (e.g. a proxy's CA certificate)
+- **Prompt library**: the requests you send often, with `[variables]` (required `[host]`, optional `[service?]`, defaults `[port=5432]`, numbers, choices, one or several SSH servers `[hosts+:@server]`) extracted when the prompt is saved and filled in from a form; recalled with `/` in the chat, saved from a message, written by the model from a description, six examples to start from
 - **Internet for the model** (opt-in): web search through a bundled, private **SearXNG**, reading documentation and release notes, and the **latest versions and end-of-life dates** of products (endoflife.date), so *"upgrade PostgreSQL to the latest version"* starts from current facts
 - A central, append-only **audit trail** (who signed in, what was asked, every model and tool call with arguments and result, every configuration change), searchable and exportable
 - Per-user chat history with search, copy of an answer or of the whole chat as markdown, light/dark themes, works behind a reverse proxy
@@ -47,6 +48,7 @@ Browser (Angular)  ──►  server.py (FastAPI)  ──►  mcp_agent.py (rout
 | `config_store.py` | Reads/writes `.env` in place, preserving comments and ordering |
 | `directory.py` | LDAP: sign-in, user list, create/edit/delete users, passwords |
 | `web.py` | Internet tools for the model: web search (SearXNG), page reading, software versions (endoflife.date) |
+| `prompts.py` | Prompt library: `[variable]` parser, validation, rendering, generator request, example prompts |
 | `store.py` | SQLite: login sessions and the append-only audit trail |
 | `cache.py` | Memory or Redis cache for routing decisions and the model list |
 | `frontend/` | Angular app (chat and configuration pages) |

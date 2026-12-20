@@ -175,10 +175,28 @@ class DemoLLM:
         self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=self.create))
 
     def create(self, **kw):
+        if str(kw["messages"][0].get("content", "")).startswith("You write reusable prompt templates"):
+            return self._template(kw)
         if not kw.get("stream"):  # the router
             msg = types.SimpleNamespace(content='{"domains": ["proxmox"]}', tool_calls=None)
             return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)], usage=None)
         return self._stream(kw)
+
+    @staticmethod
+    def _template(kw):
+        """The prompt generator: a fixed, valid template (from a description, or from a chat message)."""
+        from_message = "Turn this request" in kw["messages"][1]["content"]
+        tpl = {"name": "Restart a service and check it" if from_message else "Backup freshness check",
+               "description": "Restart, verify and show the log if it fails" if from_message
+               else "Last backup of a VM and space left on the backup storage",
+               "tags": "service, restart" if from_message else "proxmox, backup", "mode": "ask" if from_message else "plan",
+               "text": ("Restart [service=nginx] on [host:@server], check that it is active and listening, and show the "
+                        "last [lines:number=50] lines of its log if it does not come back.") if from_message else
+                       ("Check the last backup of [vm:@vm]: date, size and storage. Flag it if it is older than "
+                        "[max_age_days:number=2] days, and show how full the backup storage is.\n"
+                        "Only the storage: [storage?]")}
+        msg = types.SimpleNamespace(content=json.dumps(tpl), tool_calls=None)
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)], usage=None)
 
     def _stream(self, kw):
         usage = types.SimpleNamespace(prompt_tokens=412, completion_tokens=96)

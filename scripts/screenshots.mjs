@@ -74,6 +74,33 @@ const configTab = async (page, label) => { await page.click(`.tab:has-text("${la
   await shot(page, 'chat-streaming');
   await page.waitForSelector('button.primary:has-text("Send")', { timeout: 30000 });
 
+  // prompt library: the page with the examples, the editor, the "/" palette and the form of the variables
+  await page.click('button.navbtn:has-text("Prompts")');
+  await page.waitForSelector('.prompts');
+  await page.click('button:has-text("＋ Examples")');
+  await page.waitForSelector('.prompts .ment');
+  await page.click('.note');                            // move the pointer off the buttons
+  await shot(page, 'prompts');
+  await page.click('.ment:has-text("Health check") button[title="Edit"]');
+  await page.waitForSelector('.pdialog[open] .pvtable');
+  await page.fill('.pvtable input[aria-label="Label of hosts"]', 'Servers to check');
+  await shot(page, 'prompt-editor');
+  await page.click('.pdialog button:has-text("Cancel")');
+  await page.click('button.navbtn:has-text("Chat")');
+  await page.click('button:has-text("New conversation")');
+  await page.locator('textarea').click();
+  await page.keyboard.type('/check');
+  await page.waitForSelector('.ppalette .pitem');
+  await shot(page, 'prompt-palette');
+  await page.click('.ppalette .pitem:has-text("Health check")');
+  await page.waitForSelector('app-prompt-fill .pchecks input');
+  await page.locator('app-prompt-fill .pchecks input').nth(1).check();
+  await page.locator('app-prompt-fill .pchecks input').nth(3).check();
+  await page.click('app-prompt-fill .ppreview summary');
+  await page.waitForTimeout(600);
+  await shot(page, 'prompt-fill');
+  await page.click('app-prompt-fill button[aria-label="Close"]');
+
   await page.click('button:has-text("Configuration")');
   await page.waitForSelector('.tabs');
   for (const [label, file] of [['General', 'config-general'], ['MCP servers', 'config-mcp'], ['LLM providers', 'config-llm'],

@@ -61,6 +61,7 @@
 
   <button (click)="newChat(); view.set('chat')">New conversation</button>
   <button class="navbtn" (click)="view.set(view() === 'config' ? 'chat' : 'config')">{{ view() === 'config' ? '← Chat' : '⚙ Configuration' }}</button>
+  <button class="navbtn" (click)="view.set(view() === 'prompts' ? 'chat' : 'prompts')">{{ view() === 'prompts' ? '← Chat' : '📚 Prompts' }}</button>
   <button class="navbtn" (click)="view.set(view() === 'memory' ? 'chat' : 'memory')">{{ view() === 'memory' ? '← Chat' : '🧠 Memory' }}</button>
   <button class="navbtn" (click)="view.set(view() === 'hosts' ? 'chat' : 'hosts')">{{ view() === 'hosts' ? '← Chat' : '🖥 Hosts' }}</button>
   <button class="navbtn" (click)="view.set(view() === 'audit' ? 'chat' : 'audit')">{{ view() === 'audit' ? '← Chat' : '🕘 Audit trail' }}</button>
@@ -91,6 +92,9 @@
   <div class="cfgwrap"><app-profile [user]="user()!" (updated)="user.set($event)" (close)="view.set('chat')" /></div>
 } @else if (view() === 'users') {
   <div class="cfgwrap"><app-users (close)="view.set('chat')" /></div>
+} @else if (view() === 'prompts') {
+  <div class="cfgwrap"><app-prompts [draft]="promptDraft()" (draftUsed)="promptDraft.set(null)" [signedIn]="!!user()"
+    (close)="view.set('chat')" (use)="usePrompt($event)" /></div>
 } @else if (view() === 'memory') {
   <div class="cfgwrap"><app-memory (close)="view.set('chat')" (run)="startInNewChat($event)" /></div>
 } @else if (view() === 'hosts') {
@@ -129,6 +133,8 @@
               }
             </div>
           }
+          @if (i.text) { <div class="copies"><button type="button" class="copy" (click)="saveAsPrompt(i.text)"
+            title="Keep this request in the prompt library, to use it again with [variables]">📚 save as prompt</button></div> }
         </div> }
         @case ('bot') { <div class="msg bot" [attr.data-i]="$index"><div [innerHTML]="i.html"></div>
           <div class="copies">
@@ -224,6 +230,32 @@
   }
   </div>
 
+  @if (fill(); as pf) {
+    <app-prompt-fill [prompt]="pf" (send)="sendFilled($event)" (edit)="editFilled($event)" (asIs)="sendAsTyped()"
+      (save)="fill.set(null); saveAsPrompt($event)" (cancel)="closeFill()" />
+  }
+  @if (palette()) {
+    <div class="card ppalette" role="listbox" aria-label="Prompts">
+      <div class="row">
+        <div class="findbox grow">
+          <input #paletteInput [value]="paletteQ()" (input)="paletteSearch($any($event.target).value)" (keydown)="paletteKey($event)"
+            placeholder="search prompts… (↑ ↓ to choose, Enter to use, Esc to close)" aria-label="Search prompts">
+        </div>
+        <button type="button" class="mini" (click)="view.set('prompts')" title="Open the prompt library">manage</button>
+        <button type="button" class="mini" (click)="closePalette()" aria-label="Close">✕</button>
+      </div>
+      @for (p of paletteItems(); track p.id; let k = $index) {
+        <button type="button" class="pitem" role="option" [class.on]="k === paletteIdx()" [attr.aria-selected]="k === paletteIdx()"
+          (mouseenter)="paletteIdx.set(k)" (click)="choosePrompt(p)">
+          <span class="row"><b>{{ p.name }}</b>@if (p.private) { <span title="private">🔒</span> }
+            @if (p.mode) { <span class="modechip m-{{ p.mode }}">{{ p.mode }}</span> }
+            <span class="grow"></span>
+            @for (v of p.variables; track v.name) { <span class="badge mono" [class.req]="v.required">{{ v.required ? '●' : '○' }} {{ v.name }}</span> }</span>
+          @if (p.description) { <span class="meta">{{ p.description }}</span> }
+        </button>
+      } @empty { <div class="meta">{{ paletteQ() ? 'no prompt matches' : 'no prompts yet: save one from a message (📚 save as prompt) or in 📚 Prompts' }}</div> }
+    </div>
+  }
   @if (uploads().length) {
     <div class="uploads">
       @for (u of uploads(); track $index) {
@@ -239,9 +271,11 @@
     (dragover)="onDragOver($event)" (dragleave)="dragging.set(false)" (drop)="onDrop($event)">
     <button type="button" class="attach" [disabled]="busy()" (click)="picker.click()"
       title="Attach files or images (or paste / drop them here)" aria-label="Attach files">📎</button>
+    <button type="button" class="attach" [disabled]="busy()" (click)="togglePalette()" [class.on]="palette()"
+      title="Use a saved prompt (or type / at the start of the message)" aria-label="Prompts">📚</button>
     <input #picker type="file" multiple hidden (change)="addFiles(picker.files); picker.value = ''">
     <textarea #input rows="1" [disabled]="busy()" autofocus
-      placeholder="Type your request… (Enter = send, Shift+Enter = new line, 📎 / paste / drop to attach)"
+      placeholder="Type your request… (Enter = send, Shift+Enter = new line, / = saved prompts, 📎 / paste / drop to attach)"
       (input)="onInput($event)" (keydown)="onKey($event)" (paste)="onPaste($event)"></textarea>
     <div class="modes" role="radiogroup" aria-label="Mode of the request">
       @for (m of modes; track m.id) {

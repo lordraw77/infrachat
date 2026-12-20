@@ -302,3 +302,32 @@ dialog.modal h2{margin:0}dialog.modal form{display:flex;flex-direction:column;ga
   padding:3px 7px;font-size:16px;line-height:1;border-radius:2px}
 .findbox .findclear:hover{color:var(--fg);background:color-mix(in srgb,var(--fg) 10%,transparent)}
 .srvfind{width:min(340px,100%)}
+/* prompt library (1.15): palette, fill panel, page and editor */
+.pfill,.ppalette{margin:0 max(16px,calc((100% - 860px)/2)) 8px;max-height:45vh;overflow:auto}
+.ppalette{gap:4px}
+.pitem{display:flex;flex-direction:column;align-items:stretch;gap:2px;text-align:left;text-transform:none;border-color:transparent;padding:6px 8px}
+.pitem.on{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 8%,transparent)}
+.pitem .badge,.pvars .badge{font-size:11px;padding:0 6px}
+.badge.req,span.req{color:var(--acc)}
+.badge.req{border-color:var(--acc)}
+.pfields{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+.pfield{display:flex;flex-direction:column;gap:3px;min-width:0}
+.pfield label{font-size:12px;color:var(--mut)}
+.pfield input,.pfield select{font:inherit;color:var(--fg);padding:6px 8px;background:var(--bg);border:1px solid var(--bd);border-radius:2px;min-width:0}
+.pfield.bad input,.pfield.bad select{border-color:var(--err)}
+.pchecks{gap:4px 12px}
+.perr{color:var(--err);font-size:12px}
+.ppreview pre{margin:4px 0 0;white-space:pre-wrap;max-height:180px;overflow:auto}
+button.attach.on{border-color:var(--acc);color:var(--acc)}
+.pdialog{width:min(900px,calc(100vw - 32px))}
+.pdialog label.meta{display:flex;flex-direction:column;gap:3px}
+.pdialog input,.pdialog select{font:inherit;color:var(--fg);padding:6px 8px;background:var(--bg);border:1px solid var(--bd);border-radius:2px;min-width:0}
+.pdialog .ptext{width:100%;box-sizing:border-box;font-size:13px;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:2px;padding:6px 8px;resize:vertical}
+.pdialog .pcheck{flex-direction:row;align-items:center;gap:6px}
+.pvtable input{width:100%;box-sizing:border-box}
+.psyntax td{padding:2px 10px 2px 0}
+.prompts pre.res{white-space:pre-wrap}
+@media (max-width:640px){.pfields{grid-template-columns:1fr}.pvtable th:nth-child(2),.pvtable td:nth-child(2){display:none}}
+.pgen textarea{width:100%;box-sizing:border-box;font:inherit;font-size:13px;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:2px;padding:6px 8px;margin-top:4px}
+button.on{border-color:var(--acc);color:var(--acc)}
+.ptexthead{margin-bottom:-6px}

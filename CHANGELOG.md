@@ -4,6 +4,19 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-20
+
+### Added
+- **📚 Prompt library.** Requests you send often, saved with **[variables]** in square brackets: `[host]` (required), `[service?]` (optional), `[port=5432]` (default), `[hours:number]`, `[distro:debian|rhel=debian]` (choice), `[host:@server]` / `[hosts+:@server]` (one or several of the SSH servers), `[vm:@vm]` (a Proxmox VM or container), `\[text]` (not a variable). The variables are **extracted when the prompt is saved** and stored with it, so a recalled prompt already knows its fields; label and help are written per variable. An optional variable left empty is removed, with its line when every variable on it is empty. Brackets in code, markdown links, checkboxes, shell tests (`[ -f x ]`), array indexes and prose are not variables. Errors (unknown type, two different definitions of one name, type written after the default…) are shown with their line and block the save.
+- **Using a prompt**: type **/** at the start of the message (↑ ↓ Enter) or press **📚** next to 📎; a form above the message box shows the variables (● required, defaults filled in, a list of the SSH servers, checkboxes for several), a preview, **Send** (Ctrl+Enter) once the required ones are filled and **✎ edit before sending**. The server fills in the text and checks the values (numbers, choices, configured servers). A prompt can have its own mode (plan, auto, ask), used for that request only.
+- **A message typed with [variables]** opens the same form; **send as typed** sends it unchanged. **📚 save as prompt** under every message you sent.
+- **✨ Generate**: the chat model writes a prompt from a description, or (**✨ turn values into variables** in the editor) turns the concrete values of a request into variables; it is asked once to fix its syntax errors, and the result opens in the editor, not saved.
+- **＋ Examples**: six shared prompts to start from (Health check, Pending updates, Service logs, Certificate expiry, Proxmox backup status, Restart a service).
+- Private or shared prompts, unique names per place, search, duplicate, export and import as JSON. Audit category `prompt` (`add`, `edit`, `delete`, `use`, `generate`, `examples`, `export`, `import`). API `GET/POST /api/prompts`, `GET/PUT/DELETE /api/prompts/{id}`, `POST /api/prompts/parse`, `POST /api/prompts/render`, `GET /api/prompts/choices`, `POST /api/prompts/generate`, `POST /api/prompts/examples`, `GET /api/prompts/export`, `POST /api/prompts/import`. Documentation page [Prompts](docs/prompts.md).
+
+### Upgrade notes
+- `infrachat.db` gains a `prompts` table, created automatically at the first start. The library starts empty: **＋ Examples** adds the example prompts.
+
 ## [1.14.1] - 2026-12-16
 
 ### Added

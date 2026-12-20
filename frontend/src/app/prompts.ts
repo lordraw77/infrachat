@@ -1,0 +1,536 @@
+import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { ApiError, ApiService, ChatMode, PromptIssue, PromptToFill, PromptVar, SavedPrompt } from './api.service';
+
+type Values = Record<string, string | string[]>;
+
+/** One line describing a variable: required or not, type, default. */
+export function varSummary(v: PromptVar): string {
+  const t = v.type === 'choice' ? v.choices.join(' | ') : v.type === 'server' ? 'SSH server' : v.type === 'vm' ? 'VM / container' : v.type;
+  return [v.required ? 'required' : 'optional', t + (v.multiple ? ' (several)' : ''), v.default !== null ? 'default ' + v.default : '']
+    .filter(Boolean).join(' · ');
+}
+
+/** The values a form starts from: the defaults. */
+function initialValues(vars: PromptVar[]): Values {
+  const out: Values = {};
+  for (const v of vars) out[v.name] = v.multiple ? (v.default ?? '').split(',').map(s => s.trim()).filter(Boolean) : (v.default ?? '');
+  return out;
+}
+
+function filled(v: string | string[] | undefined): boolean {
+  return Array.isArray(v) ? v.length > 0 : !!(v ?? '').trim();
+}
+
+/**
+ * The form to fill in the variables of a prompt before it is sent: a saved prompt chosen from the library, or a
+ * message typed in the chat that contains [variables]. The server renders the text (and checks the values).
+ */
+@Component({
+  selector: 'app-prompt-fill',
+  imports: [FormsModule],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="card pfill" (keydown.escape)="cancel.emit()" (keydown.control.enter)="go()" (keydown.meta.enter)="go()">
+      <div class="row">
+        <b>📚 {{ prompt().name || 'Variables in your message' }}</b>
+        @if (prompt().mode) { <span class="modechip m-{{ prompt().mode }}" title="Mode of this prompt">{{ prompt().mode }}</span> }
+        <span class="grow"></span>
+        <button type="button" class="mini" (click)="cancel.emit()" title="Close (Esc)" aria-label="Close">✕</button>
+      </div>
+      @if (prompt().errors?.length) {
+        <div class="note bad">@for (e of prompt().errors; track $index) { <div>line {{ e.line }}: {{ e.message }}</div> }</div>
+      }
+      @if (prompt().variables.length) {
+        <div class="pfields">
+          @for (v of prompt().variables; track v.name) {
+            <div class="pfield" [class.bad]="fields()[v.name]">
+              <label [attr.for]="'pv-' + v.name">
+                <span [class.req]="v.required" [title]="v.required ? 'required' : 'optional'">{{ v.required ? '●' : '○' }}</span>
+                {{ v.label || v.name }}@if (v.label) { <span class="meta mono"> [{{ v.name }}]</span> }
+              </label>
+              @if (v.multiple && options(v).length && v.type !== 'vm') {
+                <div class="row pchecks">
+                  @for (o of options(v); track o) {
+                    <label class="check"><input type="checkbox" [checked]="isPicked(v, o)" (change)="toggle(v, o)"> {{ o }}</label>
+                  }
+                </div>
+              } @else if (!v.multiple && (v.type === 'choice' || (v.type === 'server' && options(v).length))) {
+                <select [id]="'pv-' + v.name" [(ngModel)]="values[v.name]" (ngModelChange)="changed()">
+                  <option value="">{{ v.required ? '— choose —' : '— none —' }}</option>
+                  @for (o of options(v); track o) { <option [value]="o">{{ o }}</option> }
+                </select>
+              } @else {
+                <input [id]="'pv-' + v.name" [attr.list]="v.type === 'vm' ? 'pv-vms' : null"
+                  [attr.inputmode]="v.type === 'number' ? 'decimal' : null"
+                  [placeholder]="v.multiple ? 'several, separated by commas' : v.type === 'number' ? 'a number' : v.default ?? ''"
+                  [ngModel]="asText(values[v.name])" (ngModelChange)="values[v.name] = $event; changed()">
+              }
+              @if (fields()[v.name]) { <span class="perr">{{ fields()[v.name] }}</span> }
+              @else if (v.help) { <span class="meta">{{ v.help }}</span> }
+            </div>
+          }
+        </div>
+        <datalist id="pv-vms">@for (o of choices().vms; track o) { <option [value]="o"></option> }</datalist>
+      }
+      <details class="ppreview" [open]="!prompt().variables.length">
+        <summary class="meta">preview</summary>
+        <pre class="mono res">{{ preview() || '…' }}</pre>
+        @if (previewNote()) { <div class="meta">{{ previewNote() }}</div> }
+      </details>
+      @if (error()) { <div class="note bad">{{ error() }}</div> }
+      <div class="row">
+        <button type="button" class="primary" [disabled]="busy() || missing().length > 0 || !!prompt().errors?.length" (click)="go()"
+          [title]="missing().length ? 'Still to fill: ' + missing().join(', ') : 'Send (Ctrl+Enter)'">Send{{ prompt().mode ? ' · ' + prompt().mode : '' }}</button>
+        <button type="button" [disabled]="busy() || missing().length > 0 || !!prompt().errors?.length" (click)="toComposer()" title="Put the filled text in the message box to change it before sending">✎ edit before sending</button>
+        @if (!prompt().id) {
+          <button type="button" (click)="asIs.emit()" title="The brackets are not variables: send the message exactly as typed">send as typed</button>
+          <button type="button" (click)="save.emit(prompt().text)" title="Keep this message in the prompt library">📚 save as prompt</button>
+        }
+        <span class="grow"></span>
+        @if (missing().length) { <span class="meta">to fill: {{ missing().join(', ') }}</span> }
+      </div>
+    </div>`,
+})
+export class PromptFill {
+  private api = inject(ApiService);
+  private host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private injector = inject(Injector);
+  prompt = input.required<PromptToFill>();
+  /** The rendered text, ready to send in this mode ('' = the mode selected in the chat). */
+  send = output<{ text: string; mode: '' | ChatMode }>();
+  /** The rendered text, to be changed in the message box. */
+  edit = output<{ text: string; mode: '' | ChatMode }>();
+  asIs = output<void>();
+  save = output<string>();
+  cancel = output<void>();
+
+  choices = signal<{ servers: string[]; vms: string[] }>({ servers: [], vms: [] });
+  values: Values = {};
+  private tick = signal(0);   // bumped on every change: `missing` is computed from the plain `values` object
+  fields = signal<Record<string, string>>({});
+  preview = signal('');
+  previewNote = signal('');
+  busy = signal(false);
+  error = signal('');
+  private timer?: ReturnType<typeof setTimeout>;
+
+  missing = computed(() => {
+    this.tick();
+    return this.prompt().variables.filter(v => v.required && !filled(this.values[v.name])).map(v => v.label || v.name);
+  });
+
+  constructor() {
+    // the fields of @server variables change from a text box to a list when the choices arrive: wait for them
+    const ready = this.api.promptChoices().then(c => this.choices.set(c)).catch(() => undefined);
+    effect(() => {
+      const p = this.prompt();
+      untracked(() => {
+        this.values = initialValues(p.variables);
+        this.fields.set({});
+        this.error.set('');
+        this.changed();
+        // the first field gets the focus, so the form is filled from the keyboard and Esc closes it
+        ready.then(() => afterNextRender(
+          () => this.host.nativeElement.querySelector<HTMLElement>('.pfield input, .pfield select, button.primary')?.focus(),
+          { injector: this.injector }));
+      });
+    });
+  }
+
+  options(v: PromptVar): string[] {
+    return v.type === 'choice' ? v.choices : v.type === 'server' ? this.choices().servers : v.type === 'vm' ? this.choices().vms : [];
+  }
+
+  asText(v: string | string[] | undefined) { return Array.isArray(v) ? v.join(', ') : v ?? ''; }
+  isPicked(v: PromptVar, o: string) { const cur = this.values[v.name]; return Array.isArray(cur) && cur.includes(o); }
+
+  toggle(v: PromptVar, o: string) {
+    const cur = Array.isArray(this.values[v.name]) ? this.values[v.name] as string[] : [];
+    this.values[v.name] = cur.includes(o) ? cur.filter(x => x !== o) : [...cur, o];
+    this.changed();
+  }
+
+  changed() {
+    this.tick.update(n => n + 1);
+    if (Object.keys(this.fields()).length) this.fields.set({});
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.refreshPreview(), 250);
+  }
+
+  /** The text as it would be sent (rendered by the server from the text, so it is not counted as a use). */
+  private async refreshPreview() {
+    const p = this.prompt();
+    if (p.errors?.length) { this.preview.set(p.text); this.previewNote.set('the text has errors: it can only be sent as typed'); return; }
+    const missing = this.missing();
+    if (missing.length) { this.previewNote.set('to fill: ' + missing.join(', ')); if (!this.preview()) this.preview.set(p.text); return; }
+    try {
+      this.preview.set((await this.api.renderPrompt({ text: p.text, values: this.values })).text);
+      this.previewNote.set('');
+    } catch (e) {
+      const f = (e as ApiError).body?.fields;
+      this.previewNote.set(f ? 'not ready: ' + Object.entries(f).map(([k, m]) => `${k} ${m}`).join(', ') : (e as Error).message);
+    }
+  }
+
+  private async rendered(): Promise<{ text: string; mode: '' | ChatMode } | null> {
+    const p = this.prompt();
+    if (p.errors?.length || this.missing().length) return null;
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      const r = await this.api.renderPrompt(p.id ? { id: p.id, values: this.values } : { text: p.text, values: this.values });
+      return { text: r.text, mode: (r.mode || p.mode) as '' | ChatMode };
+    } catch (e) {
+      const f = (e as ApiError).body?.fields;
+      if (f) this.fields.set(f); else this.error.set((e as Error).message);
+      return null;
+    } finally { this.busy.set(false); }
+  }
+
+  async go() { const r = await this.rendered(); if (r) this.send.emit(r); }
+  async toComposer() { const r = await this.rendered(); if (r) this.edit.emit(r); }
+}
+
+
+interface PromptForm { name: string; description: string; tags: string; mode: '' | ChatMode; private: boolean; text: string }
+const emptyForm = (text = ''): PromptForm => ({ name: '', description: '', tags: '', mode: '', private: true, text });
+
+/** 📚 The prompt library: saved prompts with [variables], to recall in the chat with "/" or the 📚 button. */
+@Component({
+  selector: 'app-prompts',
+  imports: [FormsModule],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="cfg prompts">
+      <div class="cfg-head">
+        <h1>Prompts</h1>
+        <button type="button" (click)="close.emit()">← Back to chat</button>
+      </div>
+      <div class="meta">Requests you use often, with <span class="mono">[variables]</span> filled in when you use them. In the
+        chat, type <span class="mono">/</span> or press 📚 next to the message box to recall one.</div>
+
+      <div class="card row">
+        <div class="findbox grow">
+          <input [(ngModel)]="q" (ngModelChange)="search()" (keydown.escape)="q = ''; search()" placeholder="search by name, tag or text…" aria-label="Search prompts">
+          @if (q) { <button type="button" class="findclear" (click)="q = ''; search()" title="Clear (Esc)" aria-label="Clear the search">✕</button> }
+        </div>
+        <button type="button" class="primary" (click)="startNew()">＋ New prompt</button>
+        <button type="button" (click)="gen.set(!gen())" [class.on]="gen()" title="Describe what you need: the chat model writes the prompt">✨ Generate</button>
+        <button type="button" [disabled]="busy()" (click)="addExamples()" title="Add the example prompts that are not in the library yet (shared)">＋ Examples</button>
+        <a class="btn" href="/api/prompts/export" download title="Download the prompts you can see as JSON">⬇ Export</a>
+        <button type="button" [disabled]="busy()" (click)="file.click()" title="Add the prompts of an export">⬆ Import</button>
+        <input #file type="file" accept="application/json,.json" hidden (change)="importFile(file.files); file.value = ''">
+      </div>
+      @if (gen()) {
+        <div class="card pgen">
+          <label class="meta">What should the prompt do? The chat model writes it with its [variables]; you check it in the editor before saving.
+            <textarea class="ptext" rows="3" [(ngModel)]="goal" [disabled]="generating()" (keydown.control.enter)="generate()"
+              placeholder="e.g. check that the backups of a VM are recent and that the backup storage is not full"></textarea></label>
+          <div class="row">
+            <button type="button" class="primary" [disabled]="generating() || !goal.trim()" (click)="generate()">{{ generating() ? '⏳ writing…' : '✨ Generate' }}</button>
+            <button type="button" [disabled]="generating()" (click)="gen.set(false)">Cancel</button>
+            @if (generating()) { <span class="meta">one call to the chat model: it can take a while with a local model</span> }
+          </div>
+        </div>
+      }
+      @if (msg(); as m) { <div class="note" [class.bad]="!m.ok">{{ m.text }}</div> }
+
+      @for (p of items(); track p.id) {
+        <div class="card ment">
+          <div class="row">
+            <b>{{ p.name }}</b>
+            @if (p.private) { <span class="badge" title="Visible only to you">🔒</span> }
+            @if (p.mode) { <span class="modechip m-{{ p.mode }}" title="Sent in this mode">{{ p.mode }}</span> }
+            @if (p.uses) { <span class="meta" [title]="'last used ' + when(p.last_used)">used {{ p.uses }}×</span> }
+            <span class="grow"></span>
+            <button type="button" class="mini primary" (click)="use.emit(p)" title="Fill in the variables and send it in the chat">▶ use</button>
+            <button type="button" class="mini" (click)="open.set(open() === p.id ? 0 : p.id)">{{ open() === p.id ? '▾ hide' : '▸ text' }}</button>
+            <button type="button" class="mini" title="Edit" (click)="edit(p)">✎</button>
+            <button type="button" class="mini" title="Duplicate" (click)="duplicate(p)">⧉</button>
+            <button type="button" class="mini" [title]="p.private ? 'Share with everyone' : 'Make private'" (click)="togglePrivate(p)">{{ p.private ? '🌐' : '🔒' }}</button>
+            <button type="button" class="mini danger" title="Delete" (click)="remove(p)">✕</button>
+          </div>
+          @if (p.description) { <div>{{ p.description }}</div> }
+          <div class="row pvars">
+            @for (v of p.variables; track v.name) {
+              <span class="badge mono" [class.req]="v.required" [title]="(v.label ? v.label + ' — ' : '') + summary(v)">{{ v.required ? '●' : '○' }} {{ v.name }}</span>
+            } @empty { <span class="meta">no variables</span> }
+            @if (p.tags) { <span class="meta">· {{ p.tags }}</span> }
+            <span class="meta">· by {{ p.author || '—' }}, {{ when(p.updated) }}</span>
+          </div>
+          @if (open() === p.id) { <pre class="mono res">{{ p.text }}</pre> }
+        </div>
+      } @empty {
+        <div class="meta">{{ !loaded() ? 'loading…' : q ? 'no prompt matches' : 'no prompts yet: create one, let the model write one (✨ Generate), save a message of the chat with 📚, or start from the examples.' }}</div>
+        @if (loaded() && !q) { <div><button type="button" [disabled]="busy()" (click)="addExamples()">＋ Add the example prompts</button></div> }
+      }
+    </div>
+
+    <dialog #dlg class="modal pdialog" aria-labelledby="pdlg-title" (cancel)="onCancel($event)">
+      <form method="dialog" (submit)="$event.preventDefault(); save()">
+        <div class="row">
+          <h2 id="pdlg-title" class="grow">{{ editing() ? 'Edit prompt' : 'New prompt' }}</h2>
+          <button type="button" class="mini" [disabled]="busy()" (click)="closeEditor()" aria-label="Close">✕</button>
+        </div>
+        <div class="grid">
+          <label>Name <input name="name" [(ngModel)]="f.name" required placeholder="e.g. Disk check"></label>
+          <label>Tags <input name="tags" [(ngModel)]="f.tags" placeholder="disk, health"></label>
+          <label>Mode
+            <select name="mode" [(ngModel)]="f.mode">
+              <option value="">the mode selected in the chat</option>
+              <option value="plan">plan (read only)</option><option value="auto">auto</option><option value="ask">ask (approve each call)</option>
+            </select></label>
+          <label class="check pcheck"><input type="checkbox" name="private" [(ngModel)]="f.private" [disabled]="!signedIn()"> 🔒 private</label>
+        </div>
+        <label class="meta">Description <input name="description" [(ngModel)]="f.description" class="wide" placeholder="what it is for"></label>
+        <div class="row ptexthead">
+          <span class="meta grow">Text</span>
+          @if (genNote()) { <span class="meta">{{ genNote() }}</span> }
+          <button type="button" class="mini" [disabled]="busy() || generating() || !f.text.trim()" (click)="variablize()"
+            title="The chat model replaces the concrete values of the text (hosts, services, paths, numbers) with [variables]">{{ generating() ? '⏳ writing…' : '✨ turn values into variables' }}</button>
+        </div>
+        <label class="meta">
+          <textarea #text name="text" class="mono ptext" rows="10" [(ngModel)]="f.text" (ngModelChange)="parseSoon()"
+            placeholder="Check the disks of [hosts+:@server] and list the mounts above [pct:number=80]% full"></textarea></label>
+        <details class="meta">
+          <summary>variable syntax</summary>
+          <table class="kv mono psyntax">
+            <tr><td>[host]</td><td>required</td></tr>
+            <tr><td>[service?]</td><td>optional (its line is removed when left empty)</td></tr>
+            <tr><td>[port=5432]</td><td>with a default</td></tr>
+            <tr><td>[hours:number]</td><td>a number</td></tr>
+            <tr><td>[distro:debian|rhel=debian]</td><td>a choice (with a default)</td></tr>
+            <tr><td>[host:@server] [vm:@vm]</td><td>an SSH server · a VM or container</td></tr>
+            <tr><td>[hosts+:@server]</td><td>several servers</td></tr>
+            <tr><td>\\[text]</td><td>not a variable</td></tr>
+          </table>
+          <div>The same name used again (<span class="mono">[host]</span>) is the same variable. Brackets in code, links
+            and commands like <span class="mono">[ -f x ]</span> are not variables.</div>
+        </details>
+        @for (e of issues().errors; track $index) { <div class="perr">✗ line {{ e.line }}: {{ e.message }}</div> }
+        @for (w of issues().warnings; track $index) { <div class="meta">⚠ line {{ w.line }}: {{ w.message }}</div> }
+        @if (vars().length) {
+          <table class="grid-table pvtable">
+            <thead><tr><th>variable</th><th>kind</th><th>label shown in the form</th><th>help</th></tr></thead>
+            <tbody>
+              @for (v of vars(); track v.name) {
+                <tr>
+                  <td class="mono"><span [class.req]="v.required">{{ v.required ? '●' : '○' }}</span> {{ v.name }}</td>
+                  <td class="meta">{{ summary(v) }}</td>
+                  <td><input [name]="'label-' + v.name" [(ngModel)]="labels[v.name]" [placeholder]="v.name" [attr.aria-label]="'Label of ' + v.name"></td>
+                  <td><input [name]="'help-' + v.name" [(ngModel)]="helps[v.name]" placeholder="optional hint" [attr.aria-label]="'Help for ' + v.name"></td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else if (f.text.trim() && !issues().errors.length) { <div class="meta">no variables: the text is sent as it is</div> }
+        @if (dlgMsg()) { <div class="note bad">{{ dlgMsg() }}</div> }
+        <div class="row">
+          <span class="grow"></span>
+          <button type="button" [disabled]="busy()" (click)="closeEditor()">Cancel</button>
+          <button type="submit" class="primary" [disabled]="busy() || !f.name.trim() || !f.text.trim() || issues().errors.length > 0">Save</button>
+        </div>
+      </form>
+    </dialog>`,
+})
+export class PromptsPage {
+  private api = inject(ApiService);
+  close = output<void>();
+  use = output<SavedPrompt>();
+  /** Text to start a new prompt from (a chat message saved with 📚), or null. */
+  draft = input<string | null>(null);
+  draftUsed = output<void>();
+  /** Without sign-in every prompt is shared. */
+  signedIn = input(true);
+
+  items = signal<SavedPrompt[]>([]);
+  loaded = signal(false);
+  open = signal(0);
+  busy = signal(false);
+  msg = signal<{ ok: boolean; text: string } | null>(null);
+  q = '';
+  private searchTimer?: ReturnType<typeof setTimeout>;
+
+  private dlg = viewChild<ElementRef<HTMLDialogElement>>('dlg');
+  private textArea = viewChild<ElementRef<HTMLTextAreaElement>>('text');
+  editing = signal<SavedPrompt | null>(null);
+  f: PromptForm = emptyForm();
+  labels: Record<string, string> = {};
+  helps: Record<string, string> = {};
+  vars = signal<PromptVar[]>([]);
+  issues = signal<{ errors: PromptIssue[]; warnings: PromptIssue[] }>({ errors: [], warnings: [] });
+  dlgMsg = signal('');
+  private parseTimer?: ReturnType<typeof setTimeout>;
+  readonly summary = varSummary;
+  gen = signal(false);
+  goal = '';
+  generating = signal(false);
+  genNote = signal('');
+
+  constructor() {
+    this.load();
+    effect(() => {
+      const d = this.draft();
+      if (d !== null) untracked(() => { this.startNew(d); this.draftUsed.emit(); });
+    });
+  }
+
+  async load() {
+    try {
+      this.items.set((await this.api.prompts(this.q)).prompts);
+      this.loaded.set(true);
+    } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+  }
+
+  search() { clearTimeout(this.searchTimer); this.searchTimer = setTimeout(() => this.load(), 200); }
+
+  when(t: number | null) { return t ? new Date(t * 1000).toLocaleString() : 'never'; }
+
+  startNew(text = '') {
+    this.editing.set(null);
+    this.f = { ...emptyForm(text), private: this.signedIn() };
+    this.openEditor({});
+  }
+
+  edit(p: SavedPrompt) {
+    this.editing.set(p);
+    this.f = { name: p.name, description: p.description, tags: p.tags, mode: p.mode, private: p.private, text: p.text };
+    this.openEditor(Object.fromEntries(p.variables.map(v => [v.name, v])));
+  }
+
+  duplicate(p: SavedPrompt) {
+    this.editing.set(null);
+    this.f = { name: p.name + ' (copy)', description: p.description, tags: p.tags, mode: p.mode, private: this.signedIn(), text: p.text };
+    this.openEditor(Object.fromEntries(p.variables.map(v => [v.name, v])));
+  }
+
+  private openEditor(meta: Record<string, PromptVar>) {
+    this.labels = Object.fromEntries(Object.entries(meta).map(([k, v]) => [k, v.label]));
+    this.helps = Object.fromEntries(Object.entries(meta).map(([k, v]) => [k, v.help]));
+    this.dlgMsg.set('');
+    this.genNote.set('');
+    this.vars.set([]);
+    this.issues.set({ errors: [], warnings: [] });
+    this.parseNow();
+    this.dlg()?.nativeElement.showModal();
+    setTimeout(() => this.textArea()?.nativeElement.focus());
+  }
+
+  closeEditor() {
+    if (this.busy()) return;
+    const d = this.dlg()?.nativeElement;
+    if (d?.open) d.close();
+    this.editing.set(null);
+  }
+
+  onCancel(ev: Event) { if (this.busy()) { ev.preventDefault(); return; } this.closeEditor(); }
+
+  parseSoon() { clearTimeout(this.parseTimer); this.parseTimer = setTimeout(() => this.parseNow(), 300); }
+
+  private async parseNow() {
+    const text = this.f.text;
+    if (!text.trim()) { this.vars.set([]); this.issues.set({ errors: [], warnings: [] }); return; }
+    try {
+      const r = await this.api.parsePrompt(text);
+      if (text !== this.f.text) return;   // the text changed meanwhile: a newer parse follows
+      this.vars.set(r.variables);
+      this.issues.set({ errors: r.errors, warnings: r.warnings });
+    } catch (e) { this.dlgMsg.set((e as Error).message); }
+  }
+
+  async save() {
+    clearTimeout(this.parseTimer);
+    await this.parseNow();
+    if (this.issues().errors.length) return;
+    const body = {
+      ...this.f,
+      variables: this.vars().map(v => ({ name: v.name, label: this.labels[v.name] ?? '', help: this.helps[v.name] ?? '' })),
+    };
+    this.busy.set(true);
+    this.dlgMsg.set('');
+    try {
+      const cur = this.editing();
+      const r = cur ? await this.api.editPrompt(cur.id, body) : await this.api.addPrompt(body);
+      this.busy.set(false);
+      this.closeEditor();
+      this.msg.set({ ok: true, text: `Prompt “${r.prompt.name}” saved` });
+      await this.load();
+    } catch (e) {
+      this.dlgMsg.set((e as Error).message);
+      this.busy.set(false);
+    }
+  }
+
+  /** ✨ Generate: the model writes a prompt from the description; the editor opens with it, not saved. */
+  async generate() {
+    if (!this.goal.trim()) return;
+    this.generating.set(true);
+    this.msg.set(null);
+    try {
+      const r = await this.api.generatePrompt({ goal: this.goal });
+      this.gen.set(false);
+      this.goal = '';
+      this.editing.set(null);
+      this.f = { ...r.prompt, private: this.signedIn() };
+      this.openEditor({});
+      this.genNote.set(`written by ${r.model}: check it before saving`);
+    } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+    finally { this.generating.set(false); }
+  }
+
+  /** ✨ In the editor: the concrete values of the text become [variables]. Fields already filled in are kept. */
+  async variablize() {
+    this.generating.set(true);
+    this.dlgMsg.set('');
+    try {
+      const r = await this.api.generatePrompt({ message: this.f.text });
+      this.f = { ...this.f, text: r.prompt.text, name: this.f.name.trim() || r.prompt.name,
+        description: this.f.description.trim() || r.prompt.description, tags: this.f.tags.trim() || r.prompt.tags,
+        mode: this.f.mode || r.prompt.mode };
+      this.genNote.set(`rewritten by ${r.model}: check it before saving`);
+      await this.parseNow();
+    } catch (e) { this.dlgMsg.set((e as Error).message); }
+    finally { this.generating.set(false); }
+  }
+
+  async addExamples() {
+    this.busy.set(true);
+    try {
+      const r = await this.api.promptExamples();
+      this.msg.set({ ok: true, text: r.added.length ? `Added ${r.added.length} example prompt${r.added.length === 1 ? '' : 's'}, shared: ${r.added.join(', ')}` : 'The examples are already in the library' });
+      await this.load();
+    } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+    finally { this.busy.set(false); }
+  }
+
+  async togglePrivate(p: SavedPrompt) {
+    try {
+      await this.api.editPrompt(p.id, { private: !p.private });
+      await this.load();
+    } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+  }
+
+  async remove(p: SavedPrompt) {
+    if (!confirm(`Delete the prompt “${p.name}”?${p.private ? '' : ' It is shared: it is deleted for everyone.'}`)) return;
+    try {
+      await this.api.deletePrompt(p.id);
+      this.msg.set({ ok: true, text: `Prompt “${p.name}” deleted` });
+      await this.load();
+    } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+  }
+
+  async importFile(list: FileList | null) {
+    const file = list?.[0];
+    if (!file) return;
+    this.busy.set(true);
+    try {
+      const r = await this.api.promptsImport(await file.text());
+      const skipped = r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped.slice(0, 3).map(s => `${s.name}: ${s.reason}`).join('; ')}${r.skipped.length > 3 ? '…' : ''})` : '';
+      this.msg.set({ ok: r.added > 0 || !r.skipped.length, text: `${r.added} prompt${r.added === 1 ? '' : 's'} imported${skipped}` });
+      await this.load();
+    } catch (e) { this.msg.set({ ok: false, text: (e as Error).message }); }
+    finally { this.busy.set(false); }
+  }
+}
+

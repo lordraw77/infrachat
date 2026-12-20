@@ -13,7 +13,7 @@ The **left sidebar** shows the current setup and your chats:
 | **Provider** and **Model** | Switch the LLM provider and model. Changing the provider starts a new chat. |
 | **Active MCPs** | The tool servers that are running and how many tools each exposes. Expand one to see the tool names. |
 | **Account** | Your name; click it for your profile and password, the power button signs you out. See [Authentication and users](authentication.md). |
-| **New conversation** / **Configuration** / **Memory** / **Audit trail** / **Users** | Start a fresh chat, open the [configuration pages](configuration.md), what InfraChat has [learned](memory.md), the [audit trail](audit.md) or the [user list](authentication.md#using-it). |
+| **New conversation** / **Configuration** / **Prompts** / **Memory** / **Hosts** / **Audit trail** / **Users** | Start a fresh chat, open the [configuration pages](configuration.md), your [saved prompts](prompts.md), what InfraChat has [learned](memory.md), [what was done on each server](#what-was-done-on-a-server), the [audit trail](audit.md) or the [user list](authentication.md#using-it). |
 | **Chat history** | Your chats are saved, and are private to you. Click to reopen one, `x` to delete it. The box above the list searches titles, your questions and the answers (case-insensitive); matching chats show the text around the hit. |
 
 Searching for a word that only appears in an answer:
@@ -30,6 +30,14 @@ Type a request at the bottom and press **Enter** (Shift+Enter for a new line). E
 - *Restart nginx on web-01 and show me the last 20 lines of its error log.*
 
 InfraChat first decides whether the request needs Proxmox, Linux or both, and gives the model only those tools. Short follow-ups such as *"now restart it"* work because the router also looks at your recent messages and the tools used just before.
+
+## Saved prompts and [variables]
+
+Requests you send often can be kept in the **📚 Prompts** library with variables in square brackets: *Do a health check of [hosts+:@server] and flag the disks above [pct:number=85]%*. Type **/** at the start of the message (or press **📚** next to 📎), choose a prompt, fill in the form that opens — required variables are marked ●, defaults are already there, SSH servers are chosen from a list — and send. A message you type yourself with `[variables]` opens the same form; **send as typed** sends it unchanged when the brackets were not meant as variables.
+
+![Filling in a saved prompt](assets/screenshots/prompt-fill.png)
+
+**📚 save as prompt** under a message you sent puts it in the library; **✨ Generate** on the 📚 page lets the model write one from a description. See [Prompts](prompts.md) for the syntax.
 
 ## Plan, auto and ask
 

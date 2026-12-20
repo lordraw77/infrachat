@@ -47,6 +47,7 @@ import memory
 import hosts
 import reports
 import web
+import prompts
 import store
 
 HERE = Path(__file__).resolve().parent
@@ -2590,6 +2591,235 @@ async def memory_import(request: Request):
         return JSONResponse({"error": f"not a valid InfraChat memory export: {exc}"}, status_code=400)
     audit("memory", "import", detail=r)
     return r
+
+
+# ── prompt library (1.15) ────────────────────────────────────────────────────
+async def _json_object(request: Request, limit: int = 256 * 1024) -> dict:
+    body = await request.body()
+    if len(body) > limit:
+        raise ValueError(f"request too large (max {limit // 1024} KB)")
+    try:
+        data = json.loads(body or b"{}")
+    except ValueError:
+        raise ValueError("not valid JSON") from None
+    if not isinstance(data, dict):
+        raise ValueError("expected a JSON object")
+    return data
+
+
+def _prompt_choices() -> dict:
+    """What the @server and @vm variables offer: the SSH servers, and the VMs / containers known to the memory or
+    linked to an SSH server."""
+    smap = hosts.server_map()
+    servers = sorted({s["label"] for s in smap.values() if s["label"]}, key=str.lower)
+    vms = {s["label"] for s in smap.values() if s.get("vmid")}
+    try:
+        vms |= {r["name"] for r in memory.MEMORY.q("SELECT name FROM entities WHERE kind IN ('vm', 'container')")}
+    except Exception as exc:  # noqa: BLE001 - the list is a convenience, never a reason to fail
+        print(f"[warn] prompt choices: VMs from the memory not available: {exc}", flush=True)
+    return {"servers": servers, "vms": sorted(vms, key=str.lower)}
+
+
+def _render_prompt(text: str, values: Any) -> str:
+    """Render with the values checked: @server must be one of the configured servers (by label or address)."""
+    if not isinstance(values, dict):
+        raise ValueError("values must be an object {name: value}")
+    smap = hosts.server_map()
+    servers = {s["label"] for s in smap.values()} | {s["host"] for s in smap.values()}
+    return prompts.render(text, values, servers=servers or None)
+
+
+def _prompt_error(exc: Exception) -> JSONResponse:
+    if isinstance(exc, prompts.PromptError):
+        return JSONResponse({"error": "some fields are missing or not valid", "fields": exc.fields}, status_code=422)
+    if isinstance(exc, KeyError):
+        return JSONResponse({"error": str(exc).strip("'")}, status_code=404)
+    return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+def _prompt_body(b: dict, old: Optional[dict] = None) -> dict:
+    # Without sign-in there is no owner, so a "private" prompt would be invisible to everybody: it is shared.
+    return prompts.prepare(b, old, can_be_private=bool(current_user()), looks_secret=memory.looks_secret)
+
+
+@app.get("/api/prompts")
+async def prompts_list(q: str = ""):
+    items = await asyncio.to_thread(store.STORE.prompts, current_user())
+    if q.strip():
+        items = [p for p in items if prompts.matches(p, q[:200])]
+    return {"prompts": items, "modes": [m for m in prompts.MODES if m]}
+
+
+@app.get("/api/prompts/choices")
+async def prompts_choices():
+    return await asyncio.to_thread(_prompt_choices)
+
+
+@app.get("/api/prompts/export")
+async def prompts_export():
+    """The caller's prompts (shared ones and their private ones) as a JSON file."""
+    items = await asyncio.to_thread(store.STORE.prompts, current_user())
+    audit("prompt", "export", detail={"prompts": len(items)})
+    name = f"infrachat-prompts-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    return Response(json.dumps(prompts.export(items), ensure_ascii=False, indent=1), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.post("/api/prompts/import")
+async def prompts_import(request: Request):
+    """Add the prompts of an export. A prompt whose name is already used in the same place (shared, or private to the
+    caller) is skipped; the variables are extracted again from each text."""
+    user = current_user()
+    try:
+        items = prompts.import_items(await _json_object(request, limit=10 * 1024 * 1024))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    added, skipped = 0, []
+    for raw in items:
+        try:
+            await asyncio.to_thread(store.STORE.save_prompt, _prompt_body(raw), user)
+            added += 1
+        except (ValueError, TypeError) as exc:
+            skipped.append({"name": str(raw.get("name", ""))[:120], "reason": str(exc)})
+    audit("prompt", "import", detail={"added": added, "skipped": len(skipped)})
+    return {"added": added, "skipped": skipped}
+
+
+@app.post("/api/prompts/parse")
+async def prompts_parse(request: Request):
+    """Variables, errors and warnings of a text (the editor's live view, and messages written in the chat)."""
+    try:
+        b = await _json_object(request)
+    except ValueError as exc:
+        return _prompt_error(exc)
+    return prompts.parse(str(b.get("text") or ""))
+
+
+@app.post("/api/prompts/render")
+async def prompts_render(request: Request):
+    """The text with the variables filled in: of a saved prompt (`id`, counted as a use) or of `text` (a message
+    written in the chat). Missing or invalid fields: 422 with `fields`."""
+    user = current_user()
+    try:
+        b = await _json_object(request)
+        values = b.get("values") or {}
+        if b.get("id") is not None:
+            p = await asyncio.to_thread(store.STORE.prompt, int(b["id"]), user)
+            if p is None:
+                raise KeyError("prompt not found")
+            out = _render_prompt(p["text"], values)
+            await asyncio.to_thread(store.STORE.prompt_used, p["id"])
+            audit("prompt", "use", target=p["name"], detail={"id": p["id"], "values": values})
+            return {"text": out, "mode": p["mode"], "prompt": {"id": p["id"], "name": p["name"]}}
+        return {"text": _render_prompt(str(b.get("text") or ""), values), "mode": ""}
+    except (prompts.PromptError, KeyError, ValueError, TypeError) as exc:
+        return _prompt_error(exc)
+
+
+@app.post("/api/prompts/generate")
+async def prompts_generate(request: Request):
+    """A template written by the chat model, from a description (`goal`) or from a message sent in the chat
+    (`message`). It is not saved: the editor opens with it. When the model gets the [variable] syntax wrong it is
+    asked once to fix it; what is still wrong is returned in `errors`."""
+    try:
+        b = await _json_object(request)
+    except ValueError as exc:
+        return _prompt_error(exc)
+    goal, message = str(b.get("goal") or "").strip(), str(b.get("message") or "").strip()
+    if not goal and not message:
+        return JSONResponse({"error": "describe what the prompt is for"}, status_code=400)
+    if S.llm is None:
+        return JSONResponse({"error": "no chat model configured"}, status_code=503)
+    servers = [s["label"] for s in hosts.server_map().values()]
+    msgs = prompts.generator_messages(goal=goal, message=message, servers=servers)
+    t0, tries, draft, parsed = time.perf_counter(), 0, None, None
+    try:
+        for tries in (1, 2):
+            resp = await asyncio.to_thread(lambda: S.llm.chat.completions.create(
+                model=S.model, messages=msgs, timeout=agent.llm_timeout()))
+            raw = (resp.choices[0].message.content or "") if resp.choices else ""
+            try:
+                draft = prompts.parse_generated(raw)
+            except ValueError as exc:
+                if tries == 2:
+                    raise
+                msgs = msgs + [{"role": "assistant", "content": raw},
+                               {"role": "user", "content": f"{exc}. Reply with the JSON object only."}]
+                continue
+            parsed = prompts.parse(draft["text"])
+            if not parsed["errors"] or tries == 2:
+                break
+            msgs = msgs + [{"role": "assistant", "content": raw},
+                           {"role": "user", "content": prompts.fix_request(parsed["errors"])}]
+    except Exception as exc:  # noqa: BLE001 - shown to the user
+        audit("prompt", "generate", status="error", detail={"from": "message" if message else "goal",
+                                                            "error": str(exc)[:300]})
+        return JSONResponse({"error": f"the model could not write the prompt: {exc}"}, status_code=502)
+    audit("prompt", "generate", target=draft["name"], duration_ms=int((time.perf_counter() - t0) * 1000),
+          detail={"from": "message" if message else "goal", "model": S.model, "tries": tries,
+                  "variables": [v["name"] for v in parsed["variables"]], "errors": len(parsed["errors"])})
+    return {"prompt": draft, **parsed, "model": S.model}
+
+
+@app.post("/api/prompts/examples")
+async def prompts_examples():
+    """Add the example prompts (shared) that are not in the library yet; the ones already there are left alone."""
+    user = current_user()
+    added = []
+    for ex in prompts.EXAMPLES:
+        try:
+            p = await asyncio.to_thread(store.STORE.save_prompt, _prompt_body({**ex, "private": False}), user)
+            added.append(p["name"])
+        except ValueError:
+            continue   # same name already used
+    audit("prompt", "examples", detail={"added": added})
+    return {"added": added}
+
+
+@app.get("/api/prompts/{pid}")
+async def prompt_get(pid: int):
+    p = await asyncio.to_thread(store.STORE.prompt, pid, current_user())
+    if p is None:
+        return JSONResponse({"error": "prompt not found"}, status_code=404)
+    return {"prompt": p}
+
+
+@app.post("/api/prompts")
+async def prompt_add(request: Request):
+    user = current_user()
+    try:
+        p = await asyncio.to_thread(store.STORE.save_prompt, _prompt_body(await _json_object(request)), user)
+    except (ValueError, TypeError) as exc:
+        return _prompt_error(exc)
+    audit("prompt", "add", target=p["name"], detail={"id": p["id"], "private": p["private"],
+                                                      "variables": [v["name"] for v in p["variables"]]})
+    return {"prompt": p}
+
+
+@app.put("/api/prompts/{pid}")
+async def prompt_edit(pid: int, request: Request):
+    user = current_user()
+    try:
+        b = await _json_object(request)
+        old = await asyncio.to_thread(store.STORE.prompt, pid, user)
+        if old is None:
+            raise KeyError("prompt not found")
+        p = await asyncio.to_thread(store.STORE.save_prompt, _prompt_body(b, old), user, pid)
+    except (KeyError, ValueError, TypeError) as exc:
+        return _prompt_error(exc)
+    changed = sorted(k for k in ("name", "text", "description", "tags", "mode", "private", "variables") if old[k] != p[k])
+    audit("prompt", "edit", target=p["name"], detail={"id": pid, "changed": changed, "private": p["private"]})
+    return {"prompt": p}
+
+
+@app.delete("/api/prompts/{pid}")
+async def prompt_delete(pid: int):
+    try:
+        p = await asyncio.to_thread(store.STORE.delete_prompt, pid, current_user())
+    except KeyError as exc:
+        return _prompt_error(exc)
+    audit("prompt", "delete", target=p["name"], detail={"id": pid})
+    return {"ok": True}
 
 
 @app.get("/{path:path}", include_in_schema=False)

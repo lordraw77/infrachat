@@ -34,6 +34,13 @@ CREATE INDEX IF NOT EXISTS audit_cat ON audit(category, action, ts);
 CREATE INDEX IF NOT EXISTS audit_chat ON audit(chat, ts);
 CREATE TABLE IF NOT EXISTS prefs (
     user TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated REAL NOT NULL, PRIMARY KEY (user, key));
+CREATE TABLE IF NOT EXISTS prompts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL DEFAULT '',
+    variables TEXT NOT NULL DEFAULT '[]', scope TEXT NOT NULL DEFAULT 'private', owner TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '', uses INTEGER NOT NULL DEFAULT 0, last_used REAL, created REAL NOT NULL,
+    updated REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS prompts_key ON prompts(key, scope, owner);
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
     BEGIN SELECT RAISE(ABORT, 'the audit trail is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
@@ -106,6 +113,65 @@ class Store:
                 for k, v in values.items():
                     c.execute("INSERT INTO prefs(user, key, value, updated) VALUES (?,?,?,?) ON CONFLICT(user, key) "
                               "DO UPDATE SET value=excluded.value, updated=excluded.updated", (user, k, json.dumps(v), now))
+
+    # ── prompt library (1.15) ────────────────────────────────────────────────
+    # Visibility: a prompt is shared (owner '') or private to its owner. As for recipes, everybody who can sign in
+    # may edit or delete a shared prompt; a private one is invisible to the others.
+    _PROMPT_VISIBLE = "(scope='shared' OR owner=?)"
+
+    @staticmethod
+    def _prompt_row(r: sqlite3.Row) -> dict:
+        return {"id": r["id"], "name": r["name"], "text": r["text"], "description": r["description"],
+                "tags": r["tags"], "mode": r["mode"], "variables": json.loads(r["variables"] or "[]"),
+                "private": r["scope"] == "private", "author": r["author"], "uses": r["uses"],
+                "last_used": r["last_used"], "created": r["created"], "updated": r["updated"]}
+
+    def prompts(self, user: str) -> list[dict]:
+        """The prompts the user can see, most used first."""
+        rows = self.execute(f"SELECT * FROM prompts WHERE {self._PROMPT_VISIBLE} "
+                            "ORDER BY uses DESC, COALESCE(last_used, 0) DESC, name COLLATE NOCASE", [user or "\0"])
+        return [self._prompt_row(r) for r in rows]
+
+    def prompt(self, pid: int, user: str) -> Optional[dict]:
+        rows = self.execute(f"SELECT * FROM prompts WHERE id=? AND {self._PROMPT_VISIBLE}", [pid, user or "\0"])
+        return self._prompt_row(rows[0]) if rows else None
+
+    def save_prompt(self, p: dict, user: str, pid: Optional[int] = None) -> dict:
+        """Add (pid None) or replace a prompt. `p` is already validated: key, name, text, description, tags, mode,
+        variables (list), private. A name is unique among the shared prompts and among each user's private ones."""
+        scope, owner = ("private", user or "") if p["private"] else ("shared", "")
+        now = time.time()
+        with self._lock:
+            c = self._conn()
+            with c:
+                if pid is not None and not c.execute(f"SELECT 1 FROM prompts WHERE id=? AND {self._PROMPT_VISIBLE}",
+                                                     (pid, user or "\0")).fetchone():
+                    raise KeyError("prompt not found")
+                clash = c.execute("SELECT id FROM prompts WHERE key=? AND scope=? AND owner=? AND id<>?",
+                                  (p["key"], scope, owner, pid or -1)).fetchone()
+                if clash:
+                    raise ValueError(f"a {'private' if scope == 'private' else 'shared'} prompt named "
+                                     f"'{p['name']}' already exists")
+                vals = (p["key"], p["name"], p["text"], p["description"], p["tags"], p["mode"],
+                        json.dumps(p["variables"], ensure_ascii=False), scope, owner)
+                if pid is None:
+                    pid = c.execute("INSERT INTO prompts(key, name, text, description, tags, mode, variables, scope, "
+                                    "owner, author, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                                    (*vals, user or "", now, now)).lastrowid
+                else:
+                    c.execute("UPDATE prompts SET key=?, name=?, text=?, description=?, tags=?, mode=?, variables=?, "
+                              "scope=?, owner=?, updated=? WHERE id=?", (*vals, now, pid))
+        return self.prompt(pid, user)
+
+    def delete_prompt(self, pid: int, user: str) -> dict:
+        p = self.prompt(pid, user)
+        if p is None:
+            raise KeyError("prompt not found")
+        self.execute("DELETE FROM prompts WHERE id=?", (pid,))
+        return p
+
+    def prompt_used(self, pid: int) -> None:
+        self.execute("UPDATE prompts SET uses=uses+1, last_used=? WHERE id=?", (time.time(), pid))
 
     def create_session(self, token: str, username: str, ttl: float, ip: str, ua: str) -> None:
         now = time.time()

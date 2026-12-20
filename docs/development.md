@@ -30,7 +30,7 @@ For live frontend development run `npm start` in `frontend/` (it proxies `/api` 
 python3 -m pytest
 ```
 
-The suite needs neither Docker nor an LLM: MCP servers and models are faked. It covers authentication, sessions, private chats, user management and the audit trail (with a fake directory), the MCP client (crashed processes), the tool registry (concurrent restarts, automatic restart), the router, `.env` quoting, the origin guard, the settings API, the tool-call limit, **Stop**, and the token-stream assembler.
+The suite needs neither Docker nor an LLM: MCP servers and models are faked. It covers authentication, sessions, private chats, user management and the audit trail (with a fake directory), the MCP client (crashed processes), the tool registry (concurrent restarts, automatic restart), the router, `.env` quoting, the origin guard, the settings API, the tool-call limit, **Stop**, the token-stream assembler, and the prompt library (the `[variable]` parser and its false positives, rendering, the API and the generator with a fake model).
 
 ## Screenshots of the documentation
 

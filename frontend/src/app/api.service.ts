@@ -126,6 +126,22 @@ export interface MemUsed {
   why?: 'named' | 'general' | 'topic' | 'linked' | ''; match?: string[]; stale?: boolean; updated?: number;
 }
 
+/** A [variable] of a prompt, extracted from its text by the server (label and help are written by the user). */
+export interface PromptVar {
+  name: string; required: boolean; multiple: boolean; type: 'text' | 'number' | 'choice' | 'server' | 'vm';
+  default: string | null; choices: string[]; label: string; help: string; order: number;
+}
+export interface PromptIssue { line: number; message: string }
+export interface PromptParse { variables: PromptVar[]; errors: PromptIssue[]; warnings: PromptIssue[] }
+export interface SavedPrompt {
+  id: number; name: string; text: string; description: string; tags: string; mode: '' | ChatMode;
+  variables: PromptVar[]; private: boolean; author: string; uses: number; last_used: number | null; created: number; updated: number;
+}
+/** What the fill panel works on: a saved prompt (id) or a message typed in the chat (no id). */
+export interface PromptToFill { id?: number; name: string; text: string; mode: '' | ChatMode; variables: PromptVar[]; errors?: PromptIssue[] }
+/** Error thrown by ApiService: `body` is the server's JSON (e.g. `fields` for a prompt that cannot be rendered). */
+export interface ApiError extends Error { status?: number; body?: { error?: string; fields?: Record<string, string> } }
+
 export type ChatEvent =
   | { ev: 'snapshot'; data: { events: [string, unknown][]; live: string } }
   | { ev: 'user'; data: { text: string; files?: ChatFile[]; mode?: ChatMode } }
@@ -152,7 +168,12 @@ export class ApiService {
     const r = await fetch(path, init);
     const body = await r.json().catch(() => ({ error: `invalid response (HTTP ${r.status})` }));
     if (r.status === 401 && !path.startsWith('/api/auth/login')) this.unauthorized.set(true);
-    if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`);
+    if (!r.ok) {
+      const e = new Error(body.error ?? `HTTP ${r.status}`) as ApiError;
+      e.status = r.status;
+      e.body = body;
+      throw e;
+    }
     return body as T;
   }
 
@@ -223,6 +244,24 @@ export class ApiService {
   memoryImport = (text: string) => this.json<{ entities: number; facts: number; unchanged: number; skipped: number; scans: number; recipes: number; documents: number }>(
     '/api/memory/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text });
   models = (provider: string) => this.json<{ provider: string; models: string[] }>('/api/models?' + new URLSearchParams({ provider }).toString());
+  // prompt library
+  prompts = (q = '') => this.json<{ prompts: SavedPrompt[]; modes: ChatMode[] }>('/api/prompts?' + new URLSearchParams({ q }).toString());
+  prompt = (id: number) => this.json<{ prompt: SavedPrompt }>('/api/prompts/' + id);
+  addPrompt = (p: object) => this.send<{ prompt: SavedPrompt }>('POST', '/api/prompts', p);
+  editPrompt = (id: number, p: object) => this.send<{ prompt: SavedPrompt }>('PUT', '/api/prompts/' + id, p);
+  deletePrompt = (id: number) => this.send<{ ok: boolean }>('DELETE', '/api/prompts/' + id);
+  parsePrompt = (text: string) => this.send<PromptParse>('POST', '/api/prompts/parse', { text });
+  /** With `id` the saved prompt is rendered and counted as used; with `text`, the text as it is (preview, chat message). */
+  renderPrompt = (b: { id?: number; text?: string; values: Record<string, string | string[]> }) =>
+    this.send<{ text: string; mode: '' | ChatMode; prompt?: { id: number; name: string } }>('POST', '/api/prompts/render', b);
+  /** A template written by the chat model (not saved): from a description, or from a message sent in the chat. */
+  generatePrompt = (b: { goal?: string; message?: string }) => this.send<PromptParse & {
+    prompt: { name: string; description: string; tags: string; mode: '' | ChatMode; text: string }; model: string }>('POST', '/api/prompts/generate', b);
+  promptExamples = () => this.send<{ added: string[] }>('POST', '/api/prompts/examples', {});
+  promptChoices = () => this.json<{ servers: string[]; vms: string[] }>('/api/prompts/choices');
+  promptsImport = (text: string) => this.json<{ added: number; skipped: { name: string; reason: string }[] }>(
+    '/api/prompts/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text });
+
   recipes = (q = '') => this.json<{ recipes: MemRecipe[] }>('/api/memory/recipes?' + new URLSearchParams({ q }).toString());
   addRecipe = (r: object) => this.send<{ recipe: MemRecipe }>('POST', '/api/memory/recipes', r);
   editRecipe = (id: number, r: object) => this.send<{ recipe: MemRecipe }>('PUT', '/api/memory/recipes/' + id, r);

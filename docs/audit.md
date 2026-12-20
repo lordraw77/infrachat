@@ -16,6 +16,7 @@ InfraChat keeps one **central, append-only history** of everything that happens:
 | `tool` | one entry per tool name | **arguments**, the **result** (up to 4000 characters), success or error, duration, the **hosts** it acted on (used by the 🖥 Hosts page); status `blocked` when it was not run (plan mode, denied) |
 | `config` | `change`, `provider`, `model`, `mcp.restart`, `rejected` | every `.env` variable that changed, with old and new value |
 | `memory` | `fact.add`, `fact.edit`, `fact.delete`, `fact.move`, `fact.dispute`, `fact.confirm`, `entity.edit`, `entity.delete`, `recipe.add`, `recipe.edit`, `recipe.delete`, `document.add`, `document.edit`, `document.delete`, `rescan`, `export`, `import` | the fact (the value only for shared facts), the recipe or document name and id, counts for export/import |
+| `prompt` | `add`, `edit`, `delete`, `use`, `generate`, `examples`, `export`, `import` | the prompt name and id, its variables, what changed; for `use` the values filled in (secrets masked); for `generate` the model, the attempts and whether it came from a description or a chat message |
 | `audit` | `export` | which filters were exported |
 | `system` | `start` | version, provider, model, MCPs, whether authentication is on |
 
