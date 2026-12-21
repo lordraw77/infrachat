@@ -138,7 +138,7 @@ try {
     await page.waitForFunction(() => !document.querySelector('.msg.bot.live') && !document.querySelector('button.stop'), null, { timeout: 240000 });
     await hold(2000);
 
-    await page.click('button.navbtn:has-text("Audit trail")');
+    await page.click('button.navbtn[title="Audit trail"]');
     await page.waitForSelector('.audit .ev');
     await hold(600);
     await page.click('.audit .ev:has(.act:text("route")) .evhead');
@@ -148,7 +148,7 @@ try {
     await page.click('.audit .ev:has(.act:text("route")) .evhead').catch(() => {});
     await hold(2600);
 
-    await page.click('button.navbtn:has-text("Configuration")');
+    await page.click('button.navbtn[title="Configuration"]');
     await page.waitForSelector('.cfg');
     await hold(900);
     await page.click('.tab:has-text("MCP servers")').catch(() => {});

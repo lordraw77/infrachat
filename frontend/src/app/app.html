@@ -59,17 +59,19 @@
     </section>
   }
 
-  <button (click)="newChat(); view.set('chat')">New conversation</button>
-  <button class="navbtn" (click)="view.set(view() === 'config' ? 'chat' : 'config')">{{ view() === 'config' ? '← Chat' : '⚙ Configuration' }}</button>
+  <nav class="navgrid" aria-label="Pages">
+  <button class="navbtn" title="New conversation" (click)="newChat(); view.set('chat')">＋ New</button>
+  <button class="navbtn" title="Configuration" (click)="view.set(view() === 'config' ? 'chat' : 'config')">{{ view() === 'config' ? '← Chat' : '⚙ Config' }}</button>
   <button class="navbtn" (click)="view.set(view() === 'prompts' ? 'chat' : 'prompts')">{{ view() === 'prompts' ? '← Chat' : '📚 Prompts' }}</button>
   <button class="navbtn" (click)="view.set(view() === 'memory' ? 'chat' : 'memory')">{{ view() === 'memory' ? '← Chat' : '🧠 Memory' }}</button>
   <button class="navbtn" (click)="view.set(view() === 'hosts' ? 'chat' : 'hosts')">{{ view() === 'hosts' ? '← Chat' : '🖥 Hosts' }}</button>
-  <button class="navbtn" (click)="view.set(view() === 'audit' ? 'chat' : 'audit')">{{ view() === 'audit' ? '← Chat' : '🕘 Audit trail' }}</button>
+  <button class="navbtn" title="Audit trail" (click)="view.set(view() === 'audit' ? 'chat' : 'audit')">{{ view() === 'audit' ? '← Chat' : '🕘 Audit' }}</button>
   @if (authCfg()?.auth) {
     <button class="navbtn" (click)="view.set(view() === 'users' ? 'chat' : 'users')">{{ view() === 'users' ? '← Chat' : '👥 Users' }}</button>
   }
+  </nav>
 
-  <section>
+  <section class="histsec">
     <h2>Chat history</h2>
     <input type="search" class="hsearch" placeholder="Search in conversations…" aria-label="Search in conversations"
            [value]="query()" (input)="search($any($event.target).value)">

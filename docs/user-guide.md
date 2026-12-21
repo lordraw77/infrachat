@@ -13,8 +13,8 @@ The **left sidebar** shows the current setup and your chats:
 | **Provider** and **Model** | Switch the LLM provider and model. Changing the provider starts a new chat. |
 | **Active MCPs** | The tool servers that are running and how many tools each exposes. Expand one to see the tool names. |
 | **Account** | Your name; click it for your profile and password, the power button signs you out. See [Authentication and users](authentication.md). |
-| **New conversation** / **Configuration** / **Prompts** / **Memory** / **Hosts** / **Audit trail** / **Users** | Start a fresh chat, open the [configuration pages](configuration.md), your [saved prompts](prompts.md), what InfraChat has [learned](memory.md), [what was done on each server](#what-was-done-on-a-server), the [audit trail](audit.md) or the [user list](authentication.md#using-it). |
-| **Chat history** | Your chats are saved, and are private to you. Click to reopen one, `x` to delete it. The box above the list searches titles, your questions and the answers (case-insensitive); matching chats show the text around the hit. |
+| **＋ New** / **⚙ Config** / **Prompts** / **Memory** / **Hosts** / **Audit** / **Users** | Two buttons per row. Start a fresh chat, open the [configuration pages](configuration.md), your [saved prompts](prompts.md), what InfraChat has [learned](memory.md), [what was done on each server](#what-was-done-on-a-server), the [audit trail](audit.md) or the [user list](authentication.md#using-it). |
+| **Chat history** | Your chats are saved, and are private to you. The list scrolls on its own, so the buttons above stay in view. Click to reopen one, `x` to delete it. The box above the list searches titles, your questions and the answers (case-insensitive); matching chats show the text around the hit. |
 
 Searching for a word that only appears in an answer:
 

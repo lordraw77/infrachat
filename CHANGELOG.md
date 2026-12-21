@@ -4,6 +4,11 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.17.1] - 2026-12-21
+
+### Changed
+- **Sidebar**: the page buttons are two per row (**＋ New** for a new conversation, **⚙ Config** for the configuration, **🕘 Audit** for the audit trail; the full names are in the tooltips), and the chat history scrolls inside the sidebar instead of the whole page.
+
 ## [1.17.0] - 2026-12-20
 
 ### Added

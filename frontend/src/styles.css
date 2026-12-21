@@ -75,7 +75,11 @@ button.stop{background:var(--err);color:#fff;border-color:var(--err)}
 table.kv{border-collapse:collapse;width:100%;margin:6px 0}
 table.kv td{border-bottom:1px solid var(--bd);padding:3px 6px;word-break:break-all}table.kv td:first-child{color:var(--mut);white-space:nowrap}
 .cfg details summary{cursor:pointer}
-.navbtn{width:100%}
+.navbtn{width:100%;min-width:0;padding-left:6px;padding-right:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.navgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+/* the chat history scrolls inside the sidebar: the buttons above stay in view */
+.histsec{flex:1 1 auto;min-height:180px;display:flex;flex-direction:column}
+.histsec .chats{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px}
 .cfgwrap{flex:1;overflow:auto}
 .msg.live::after{content:'▍';margin-left:2px;color:var(--acc);animation:blink 1s steps(2,start) infinite}
 @keyframes blink{to{visibility:hidden}}

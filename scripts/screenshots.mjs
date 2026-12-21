@@ -66,7 +66,7 @@ const configTab = async (page, label) => { await page.click(`.tab:has-text("${la
   await shot(page, 'chat-tools');
 
   // live streaming: ask something, wait until tokens are flowing, capture mid-stream
-  await page.click('button:has-text("New conversation")');
+  await page.click('button[title="New conversation"]');
   await page.fill('textarea', 'Give me a status overview of the cluster');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.msg.live');
@@ -108,7 +108,7 @@ const configTab = async (page, label) => { await page.click(`.tab:has-text("${la
   await page.waitForSelector('.pdialog[open] .pvtable', { timeout: 30000 });
   await page.click('.pdialog button:has-text("Cancel")');
   await page.click('button.navbtn:has-text("Chat")');
-  await page.click('button:has-text("New conversation")');
+  await page.click('button[title="New conversation"]');
   await page.locator('textarea').click();
   await page.keyboard.type('/check');
   await page.waitForSelector('.ppalette .pitem');
@@ -122,7 +122,7 @@ const configTab = async (page, label) => { await page.click(`.tab:has-text("${la
   await shot(page, 'prompt-fill');
   await page.click('app-prompt-fill button[aria-label="Close"]');
 
-  await page.click('button:has-text("Configuration")');
+  await page.click('button.navbtn[title="Configuration"]');
   await page.waitForSelector('.tabs');
   for (const [label, file] of [['General', 'config-general'], ['MCP servers', 'config-mcp'], ['LLM providers', 'config-llm'],
                                ['Proxmox', 'config-proxmox'], ['SSH servers', 'config-ssh']]) {
@@ -140,7 +140,7 @@ const configTab = async (page, label) => { await page.click(`.tab:has-text("${la
   await page.waitForSelector('app-users tbody tr:has-text("bruno")');
   await shot(page, 'users');
 
-  await page.click('button:has-text("Audit trail")');
+  await page.click('button.navbtn[title="Audit trail"]');
   await page.waitForSelector('.ev');
   await page.fill('input[name=q]', 'snapshot');
   await page.keyboard.press('Enter');
@@ -155,7 +155,7 @@ const configTab = async (page, label) => { await page.click(`.tab:has-text("${la
   const page = await open('light');
   await openChat(page, 'Which VMs are stopped');
   await shot(page, 'chat-light');
-  await page.click('button:has-text("Configuration")');
+  await page.click('button.navbtn[title="Configuration"]');
   await page.waitForSelector('.tabs');
   await configTab(page, 'General');
   await shot(page, 'config-light');
