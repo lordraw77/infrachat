@@ -59,6 +59,15 @@ _LIST_MARKER = re.compile(r"^\s*([-*+]|\d+[.)])\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
 _NUMBER = re.compile(r"^-?\d+(?:[.,]\d+)?$")
+# A line of a pasted log (syslog, journalctl, timestamped application logs): its brackets are log text, such as
+# "sshd[1058810]: Connection closed by user x port 42558 [preauth]" or "[INFO]", never variables.
+_LOG_LINE = re.compile(
+    r"""^\s*(?:
+        (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2}   # Dec 21 09:54:46
+      | \[?\d{4}-\d{2}-\d{2}[T\s]\d{1,2}:\d{2}(?::\d{2})?                                  # 2026-12-21 09:54
+      | \[?\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\]?\s                                              # 09:54:46.123
+      | \S+\s+\S+\[\d+\]:\s                                                                  # host proc[123]:
+    )""", re.X)
 _OPEN, _CLOSE = "\x02", "\x03"   # around a rendered value; removed from user values by _clean_value
 _NL = "\x04"                       # a newline inside a value while lines are processed
 
@@ -74,7 +83,8 @@ class PromptError(ValueError):
 # --------------------------------------------------------------------------- scanning
 
 def _code_spans(text: str) -> list[tuple[int, int]]:
-    """Character ranges inside fenced code blocks and inline code, where brackets are never variables."""
+    """Character ranges inside fenced code blocks, inline code and lines of a pasted log, where brackets are never
+    variables."""
     spans: list[tuple[int, int]] = []
     pos, fence_start, fence = 0, -1, ""
     for line in text.splitlines(keepends=True):
@@ -85,6 +95,8 @@ def _code_spans(text: str) -> list[tuple[int, int]]:
                 fence_start = -1
         elif m:
             fence_start, fence = pos, m.group(1)
+        elif _LOG_LINE.match(line):
+            spans.append((pos, pos + len(line)))
         else:
             for c in _INLINE_CODE.finditer(line):
                 spans.append((pos + c.start(), pos + c.end()))

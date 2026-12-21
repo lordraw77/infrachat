@@ -11,6 +11,12 @@ export function varSummary(v: PromptVar): string {
     .filter(Boolean).join(' · ');
 }
 
+/** The text with every [name…] written as \[name…]: kept as text, never a variable. */
+export function escapeVariable(text: string, name: string): string {
+  const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return text.replace(new RegExp(`(^|[^\\\\])\\[(${n}(?:[?+:=][^\\[\\]\\n]*)?)\\]`, 'gu'), '$1\\[$2]');
+}
+
 /** The values a form starts from: the defaults. */
 function initialValues(vars: PromptVar[]): Values {
   const out: Values = {};
@@ -45,10 +51,16 @@ function filled(v: string | string[] | undefined): boolean {
         <div class="pfields">
           @for (v of prompt().variables; track v.name) {
             <div class="pfield" [class.bad]="fields()[v.name]">
-              <label [attr.for]="'pv-' + v.name">
-                <span [class.req]="v.required" [title]="v.required ? 'required' : 'optional'">{{ v.required ? '●' : '○' }}</span>
-                {{ v.label || v.name }}@if (v.label) { <span class="meta mono"> [{{ v.name }}]</span> }
-              </label>
+              <div class="row pfhead">
+                <label [attr.for]="'pv-' + v.name">
+                  <span [class.req]="v.required" [title]="v.required ? 'required' : 'optional'">{{ v.required ? '●' : '○' }}</span>
+                  {{ v.label || v.name }}@if (v.label) { <span class="meta mono"> [{{ v.name }}]</span> }
+                </label>
+                @if (!prompt().id) {
+                  <button type="button" class="mini" (click)="notVar.emit(v.name)"
+                    [title]="'[' + v.name + '] is part of the text (a log, a command…): keep it as it is'">✕ not a variable</button>
+                }
+              </div>
               @if (v.multiple && options(v).length && v.type !== 'vm') {
                 <div class="row pchecks">
                   @for (o of options(v); track o) {
@@ -102,6 +114,8 @@ export class PromptFill {
   /** The rendered text, to be changed in the message box. */
   edit = output<{ text: string; mode: '' | ChatMode }>();
   asIs = output<void>();
+  /** A [variable] of a typed message that is really text (a log, a command): keep it as it is. */
+  notVar = output<string>();
   save = output<string>();
   cancel = output<void>();
 

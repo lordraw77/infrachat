@@ -335,6 +335,7 @@ button.attach.on{border-color:var(--acc);color:var(--acc)}
 .pgen textarea{width:100%;box-sizing:border-box;font:inherit;font-size:13px;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:2px;padding:6px 8px;margin-top:4px}
 button.on{border-color:var(--acc);color:var(--acc)}
 .ptexthead{margin-bottom:-6px}
+.pfhead{justify-content:space-between;gap:6px;flex-wrap:nowrap}
 .pprogress{border-color:var(--acc);display:flex;flex-direction:column;gap:6px;margin:6px 0}
 .pprogress .psteps{margin:0;padding-left:0;list-style-position:inside;max-height:7.5em;overflow:auto}
 .pprogress .psteps li{margin:1px 0}

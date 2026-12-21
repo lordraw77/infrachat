@@ -233,7 +233,7 @@
   </div>
 
   @if (fill(); as pf) {
-    <app-prompt-fill [prompt]="pf" (send)="sendFilled($event)" (edit)="editFilled($event)" (asIs)="sendAsTyped()"
+    <app-prompt-fill [prompt]="pf" (send)="sendFilled($event)" (edit)="editFilled($event)" (asIs)="sendAsTyped()" (notVar)="notAVariable($event)"
       (save)="fill.set(null); saveAsPrompt($event)" (cancel)="closeFill()" />
   }
   @if (palette()) {

@@ -8,7 +8,7 @@ import { UsersPage } from './users';
 import { AuditPage } from './audit';
 import { MemoryPage } from './memory';
 import { HostsPage } from './hosts';
-import { PromptFill, PromptsPage } from './prompts';
+import { PromptFill, PromptsPage, escapeVariable } from './prompts';
 
 interface Item {
   kind: 'user' | 'bot' | 'err' | 'step' | 'meta' | 'memory' | 'approval';
@@ -647,6 +647,19 @@ export class App {
   sendAsTyped() {
     this.fill.set(null);
     this.submit(true);
+  }
+
+  /** ✕ not a variable: that bracket is text (a log, a command). With nothing left to fill, the message is sent as
+   *  typed; otherwise the form keeps the other variables and that one is escaped, so it is sent unchanged. */
+  async notAVariable(name: string) {
+    const f = this.fill();
+    if (!f || f.id) return;
+    const text = escapeVariable(f.text, name);
+    try {
+      const r = await this.api.parsePrompt(text);
+      if (!r.variables.length && !r.errors.length) { this.sendAsTyped(); return; }
+      this.fill.set({ ...f, text, variables: r.variables, errors: r.errors });
+    } catch { this.sendAsTyped(); }   // the check is a convenience: if it fails the message is sent as typed
   }
 
   closeFill() {

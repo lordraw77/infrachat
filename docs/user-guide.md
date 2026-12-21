@@ -33,7 +33,7 @@ InfraChat first decides whether the request needs Proxmox, Linux or both, and gi
 
 ## Saved prompts and [variables]
 
-Requests you send often can be kept in the **📚 Prompts** library with variables in square brackets: *Do a health check of [hosts+:@server] and flag the disks above [pct:number=85]%*. Type **/** at the start of the message (or press **📚** next to 📎), choose a prompt, fill in the form that opens — required variables are marked ●, defaults are already there, SSH servers are chosen from a list — and send. A message you type yourself with `[variables]` opens the same form; **send as typed** sends it unchanged when the brackets were not meant as variables.
+Requests you send often can be kept in the **📚 Prompts** library with variables in square brackets: *Do a health check of [hosts+:@server] and flag the disks above [pct:number=85]%*. Type **/** at the start of the message (or press **📚** next to 📎), choose a prompt, fill in the form that opens — required variables are marked ●, defaults are already there, SSH servers are chosen from a list — and send. A message you type yourself with `[variables]` opens the same form; **✕ not a variable** next to a field keeps that bracket as text, and **send as typed** sends the whole message unchanged; the brackets of a pasted log (`… [preauth]`, `[WARNING]`) are never taken for variables.
 
 ![Filling in a saved prompt](assets/screenshots/prompt-fill.png)
 

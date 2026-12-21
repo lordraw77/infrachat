@@ -495,6 +495,32 @@ def test_api_generate_streamed_error(api, model, sv, monkeypatch):
     assert any("asking to answer with the JSON object only" in e.get("text", "") for e in ev)
 
 
+def test_brackets_of_a_pasted_log_are_not_variables():
+    log = ("perché non entro?\n"
+           "Dec 21 09:54:46 vmCentos9Docker.lab.local sshd[1058810]: Failed password for adminlab from 10.70.0.102\n"
+           "Dec 21 09:54:48 vmCentos9Docker.lab.local sshd[1058810]: Connection closed by user adminlab port 42558 [preauth]\n"
+           "Dec  1 09:54:48 web1 kernel: [UFW BLOCK] IN=eth0\n"
+           "2026-12-21 09:54:48,123 [WARNING] app: slow\n"
+           "[2026-12-21T09:54:48] [error] boom\n"
+           "09:54:48 [infrachat] llm: x\n"
+           "web1 nginx[812]: [alert] worker\n")
+    p = parse(log + "controlla [host:@server] da [ore:number=2] ore")
+    assert [v["name"] for v in p["variables"]] == ["host", "ore"] and not p["errors"]
+    assert parse(log)["variables"] == []
+    # the log is sent as it is
+    assert render(log) == log.rstrip("\n")
+    # prose that only mentions a time is not a log line
+    assert [v["name"] for v in parse("alle 09:54 riavvia [service]")["variables"]] == ["service"]
+
+
+def test_a_variable_marked_as_text_is_sent_unchanged():
+    # what "✕ not a variable" does in the page: [preauth] becomes \[preauth], the rest stays a variable
+    text = "port 42558 \\[preauth] on [host]"
+    p = parse(text)
+    assert [v["name"] for v in p["variables"]] == ["host"]
+    assert render(text, {"host": "web1"}) == "port 42558 [preauth] on web1"
+
+
 def test_examples_are_valid():
     names = set()
     for ex in prompts.EXAMPLES:
@@ -682,6 +708,19 @@ def test_image_files_and_ssh_public_keys_are_not_secrets():
     token = "AB12CD34EF56GH78IJKL90MN12OP34QR56ST"
     assert memory.looks_secret(f"key {token}") and memory.looks_secret(f"jwt {token}.{token}")
     assert memory.looks_secret("-----BEGIN OPENSSH PRIVATE KEY-----")
+
+
+def test_sudoers_nopasswd_is_not_a_password():
+    import memory
+    import store
+    line = "- supporto / [user_password], con sudo `supporto ALL=(ALL) NOPASSWD:ALL` (file in /etc/sudoers.d/)"
+    assert memory.secret_hint(line) == "" and store.mask(line) == line
+    assert memory.secret_hint("nopasswd: ALL") == "" and store.mask("NOPASSWD = ALL") == "NOPASSWD = ALL"
+    prompts.prepare({"name": "VM", "mode": "ask", "text": line}, looks_secret=memory.secret_hint)
+    # the real ones are still caught, with or without a prefix
+    for text in ("PASSWD=hunter22", "db_password=abcd1234", "root_pass: Fake.Pass-1"):
+        assert memory.secret_hint(text), text
+        assert "••••••••" in store.mask(text), text
 
 
 def test_the_secret_message_says_what_looks_like_one():

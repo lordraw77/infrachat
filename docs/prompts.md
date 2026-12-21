@@ -25,9 +25,9 @@ The full form is `[name?+:type=default]`, in this order. A variable is **require
 
 - **The same name is the same variable**: write the definition once (`[host:@server]`) and `[host]` wherever the value is repeated. Two different definitions of one name are an error.
 - **An empty optional variable disappears, with its line** when every variable on the line is empty. Put optional parts on a line of their own: `Only the service: [service?]` is left out when no service is given.
-- **What is not a variable.** Brackets in `inline code` and code blocks, markdown links (`[docs](https://…)`), checkboxes (`- [x]`), shell tests (`[ -f /etc/hosts ]`, `[[ -d /opt ]]`), array indexes (`arr[0]`, `${a[i]}`) and prose with spaces (`[see below]`, `[note: …]`) are left as they are.
+- **What is not a variable.** Brackets in `inline code` and code blocks, markdown links (`[docs](https://…)`), checkboxes (`- [x]`), shell tests (`[ -f /etc/hosts ]`, `[[ -d /opt ]]`), array indexes (`arr[0]`, `${a[i]}`), prose with spaces (`[see below]`, `[note: …]`) and **lines of a pasted log** — a line that starts with a timestamp (`Dec 21 09:54:48 …`, `2026-12-21 09:54:48 …`, `09:54:48 …`) or with `host process[pid]:` — are left as they are, so `… port 42558 [preauth]` or `[WARNING]` in a log is text.
 - **Names** start with a letter and may contain letters, digits, `_`, `.` and `-`.
-- **No secrets in a prompt**: a text such as `password=hunter22`, or a long random-looking word (a token, a key), is refused, and the message says what looked like one (`“password: …”`, or the first characters of the word). Write `password=[password]` and fill it in when you use the prompt. Image and package file names (`CentOS-Stream-GenericCloud-10-20251020.0.x86_64.qcow2`) and SSH **public** keys (`ssh-ed25519 AAAA…`) are not secrets and are accepted.
+- **No secrets in a prompt**: a text such as `password=hunter22`, or a long random-looking word (a token, a key), is refused, and the message says what looked like one (`“password: …”`, or the first characters of the word). Write `password=[password]` and fill it in when you use the prompt. Image and package file names (`CentOS-Stream-GenericCloud-10-20251020.0.x86_64.qcow2`) SSH **public** keys (`ssh-ed25519 AAAA…`) and sudoers rules (`ALL=(ALL) NOPASSWD:ALL`) are not secrets and are accepted.
 
 ## The editor
 
@@ -88,7 +88,7 @@ A form opens above the message box with the variables of the prompt, already kno
 
 The server fills in the text and checks the values: a number must be a number, a choice one of the choices, an `@server` one of the configured servers (by name or address). A prompt with a mode (e.g. *plan*) is sent in that mode for that request only; the mode you selected in the chat stays as it was.
 
-**A message you type with [variables].** When you send a message that contains variables, the same form opens. If the brackets were not meant as variables, **send as typed** sends the message exactly as you wrote it; **📚 save as prompt** keeps it in the library.
+**A message you type with [variables].** When you send a message that contains variables, the same form opens. If a bracket was not meant as a variable, **✕ not a variable** next to its field keeps it as text (it is written `\[name]`, and sent as `[name]`): the form keeps the other variables, and when none is left the message is sent as you wrote it. **send as typed** sends the whole message unchanged at once; **📚 save as prompt** keeps it in the library.
 
 **From the chat to the library.** Every message you sent has **📚 save as prompt** under it: the editor opens with its text.
 

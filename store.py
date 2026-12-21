@@ -49,7 +49,8 @@ CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
 
 _SECRET_KEY = re.compile(r"pass(word|wd)?|secret|token|api[_-]?key|private|credential|authorization|cookie|sudo", re.I)
 _SECRET_TEXT = re.compile(
-    r"""(?ix)((?:"|')?(?:[\w.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization))(?:"|')?\s*[:=]\s*)
+    r"""(?ix)(?<![\w.-])(?!no(?:passwd|password)\b)   # sudoers NOPASSWD:ALL is a tag, not a password
+        ((?:"|')?(?:[\w.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization))(?:"|')?\s*[:=]\s*)
         ("[^"]*"|'[^']*'|[^\s,;&}]+)""")
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)", re.S)
 MASK = "••••••••"

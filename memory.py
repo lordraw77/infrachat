@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS scans (
     error TEXT NOT NULL DEFAULT '');
 """
 
-_SECRETISH = re.compile(r"(?i)(pass(word|wd)?|secret|token|api[_-]?key|private key|bearer)\s*[:=]\s*\S{4,}|-----BEGIN")
+_SECRETISH = re.compile(r"(?i)(?<!no)(pass(word|wd)?|secret|token|api[_-]?key|private key|bearer)\s*[:=]\s*\S{4,}|-----BEGIN")
 _PUBLIC_PEM = re.compile(r"-----BEGIN (CERTIFICATE|TRUSTED CERTIFICATE|X509 CRL|CERTIFICATE REQUEST|NEW CERTIFICATE "
                          r"REQUEST|PUBLIC KEY|PGP PUBLIC KEY BLOCK)-----.*?-----END \1-----", re.S)
 _PRIVATE_PEM = re.compile(r"PRIVATE KEY( BLOCK)?-----|-----BEGIN OPENSSH PRIVATE|-----BEGIN ENCRYPTED")

@@ -4,6 +4,15 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.17.3] - 2026-12-21
+
+### Added
+- **✕ not a variable** in the form of a typed message: a bracket that is text (a log, a command) is kept as it is; the form keeps the other variables, and with none left the message is sent as typed.
+
+### Fixed
+- **Pasted logs opened the variables form**: in a line of a log (starting with a timestamp such as `Dec 21 09:54:48`, or with `host process[pid]:`) brackets such as `[preauth]`, `[WARNING]`, `[UFW BLOCK]` are text, never variables.
+- **“this looks like it contains a secret: “PASSWD: …””** on prompts with a sudoers rule (`user ALL=(ALL) NOPASSWD:ALL`): `NOPASSWD:` is a sudoers tag, not a password. The audit trail and the debug log no longer mask it either (`NOPASSWD:••••••••`).
+
 ## [1.17.2] - 2026-12-21
 
 ### Fixed
