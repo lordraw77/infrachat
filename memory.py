@@ -126,6 +126,10 @@ _STOP = {"the", "and", "for", "with", "from", "this", "that", "una", "uno", "per
          "controllare", "check", "verifica", "verificare", "verify", "c'è", "presente"}
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 _LONG = re.compile(r"[A-Za-z0-9+/=_-]{32,}")   # candidate keys, tokens, hashes
+# a long word that is the start of a file name: images, disks, archives, packages (dotted parts, then the extension)
+_FILE_AFTER = re.compile(r"(\.[\w-]+)*\.(qcow2|img|iso|raw|vmdk|vhdx?|ova|ovf|tar|gz|tgz|xz|bz2|zst|zip|deb|rpm|apk)\b", re.I)
+# the key of an SSH public key line ("ssh-ed25519 AAAA…"): public, not a secret
+_PUBKEY_BEFORE = re.compile(r"(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp\d+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s+$")
 
 
 def norm(name: str) -> str:
@@ -196,19 +200,30 @@ def document_problem(content: str) -> str:
 
 
 def looks_secret(*texts: str) -> bool:
+    return bool(secret_hint(*texts))
+
+
+def secret_hint(*texts: str) -> str:
+    """What makes the texts look like they contain a secret, shown to the user who wrote them ("" = nothing): the
+    label (`password: …`), or the start of the random-looking word. Never logged."""
     for t in texts:
         if not t:
             continue
-        if store.MASK in t or _SECRETISH.search(t):
-            return True
+        if store.MASK in t:
+            return "a masked value (" + store.MASK + ")"
+        m = _SECRETISH.search(t)
+        if m:
+            return "“-----BEGIN …”" if m.group(0).startswith("-----") else f"“{m.group(1)}: …”"
         for m in _LONG.finditer(t):   # random-looking: many digits and letters mixed, few separators
             w = m.group(0)
             if ("/" in w and w.count("/") > 2) or _UUID.fullmatch(w):
                 continue   # a path, a disk/partition UUID
+            if _FILE_AFTER.match(t, m.end()) or _PUBKEY_BEFORE.search(t, 0, m.start()):
+                continue   # a file name (CentOS-Stream-GenericCloud-10-20251020.0.x86_64.qcow2), an SSH public key
             digits, letters = sum(ch.isdigit() for ch in w), sum(ch.isalpha() for ch in w)
             if digits >= 6 and letters >= 6 and sum(ch in "-_" for ch in w) <= 4:
-                return True
-    return False
+                return f"“{w[:8]}…” (a long random-looking word)"
+    return ""
 
 
 class Memory:

@@ -670,6 +670,33 @@ def test_generic_secret_looking_value_is_never_a_default():
             prompts.prepare({"name": "K", "mode": "ask", "text": text}, looks_secret=memory.looks_secret)
 
 
+def test_image_files_and_ssh_public_keys_are_not_secrets():
+    import memory
+    for text in ("- Immagine: CentOS-Stream-GenericCloud-10-20251020.0.x86_64.qcow2 su rbd-pool",
+                 "scarica Rocky-10-GenericCloud-Base-10.0-20250609.0.x86_64.qcow2",
+                 "- Chiave: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq3m0x8Zr2c9W4b7Yd1e5f6g7h8i9j0k1l2 admin@pc",
+                 "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7x9K2mQ4vT8nP3wL6zR1yH5jF0bN2cV8 me"):
+        assert memory.secret_hint(text) == "", text
+        prompts.prepare({"name": "VM", "mode": "ask", "text": text}, looks_secret=memory.secret_hint)
+    # still secrets: a random token, also when a dot follows it, and a private key
+    token = "AB12CD34EF56GH78IJKL90MN12OP34QR56ST"
+    assert memory.looks_secret(f"key {token}") and memory.looks_secret(f"jwt {token}.{token}")
+    assert memory.looks_secret("-----BEGIN OPENSSH PRIVATE KEY-----")
+
+
+def test_the_secret_message_says_what_looks_like_one():
+    import memory
+    token = "AB12CD34EF56GH78IJKL90MN12OP34QR56ST"
+    with pytest.raises(ValueError, match="“AB12CD34…”") as e:
+        prompts.prepare({"name": "K", "mode": "ask", "text": f"use {token}"}, looks_secret=memory.secret_hint)
+    assert token not in str(e.value)
+    with pytest.raises(ValueError, match="“password: …”") as e:
+        prompts.prepare({"name": "K", "mode": "ask", "text": "password: Fake.Pass-1"}, looks_secret=memory.secret_hint)
+    assert "Fake.Pass-1" not in str(e.value)
+    with pytest.raises(ValueError, match=r"secret \(password, token, private key\)\. Use"):   # a plain bool check
+        prompts.prepare({"name": "K", "mode": "ask", "text": "x"}, looks_secret=lambda *t: True)
+
+
 def test_generic_different_passwords_of_the_same_user_are_different_variables():
     r, c = gen("Utenti:\n- root / Fake.One-1\n- root / Fake.Two-2\n- root / Fake.One-1")
     assert r["text"] == "Utenti:\n- root / [root_password]\n- root / [root_password2]\n- root / [root_password]"

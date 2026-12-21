@@ -2658,7 +2658,7 @@ def _prompt_error(exc: Exception) -> JSONResponse:
 
 def _prompt_body(b: dict, old: Optional[dict] = None) -> dict:
     # Without sign-in there is no owner, so a "private" prompt would be invisible to everybody: it is shared.
-    return prompts.prepare(b, old, can_be_private=bool(current_user()), looks_secret=memory.looks_secret)
+    return prompts.prepare(b, old, can_be_private=bool(current_user()), looks_secret=memory.secret_hint)
 
 
 @app.get("/api/prompts")
@@ -2734,9 +2734,10 @@ async def prompts_generalize(request: Request):
     except (ValueError, TypeError) as exc:
         return _prompt_error(exc)
     hidden = [v["default"] or "" for v in out["variables"]]
-    if memory.looks_secret(prompts.strip_variables(out["text"]), *hidden):
-        out["warnings"].append({"line": 0, "message": "the text still looks like it contains a secret (password, "
-                                                      "token, key): pick it with “make it a variable”"})
+    hint = memory.secret_hint(prompts.strip_variables(out["text"]), *hidden)
+    if hint:
+        out["warnings"].append({"line": 0, "message": f"the text still looks like it contains a secret: {hint}. "
+                                                      "Pick it with “make it a variable”"})
     return out
 
 

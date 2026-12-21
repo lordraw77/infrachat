@@ -27,7 +27,7 @@ The full form is `[name?+:type=default]`, in this order. A variable is **require
 - **An empty optional variable disappears, with its line** when every variable on the line is empty. Put optional parts on a line of their own: `Only the service: [service?]` is left out when no service is given.
 - **What is not a variable.** Brackets in `inline code` and code blocks, markdown links (`[docs](https://…)`), checkboxes (`- [x]`), shell tests (`[ -f /etc/hosts ]`, `[[ -d /opt ]]`), array indexes (`arr[0]`, `${a[i]}`) and prose with spaces (`[see below]`, `[note: …]`) are left as they are.
 - **Names** start with a letter and may contain letters, digits, `_`, `.` and `-`.
-- **No secrets in a prompt**: a text such as `password=hunter22` is refused. Write `password=[password]` and fill it in when you use the prompt.
+- **No secrets in a prompt**: a text such as `password=hunter22`, or a long random-looking word (a token, a key), is refused, and the message says what looked like one (`“password: …”`, or the first characters of the word). Write `password=[password]` and fill it in when you use the prompt. Image and package file names (`CentOS-Stream-GenericCloud-10-20251020.0.x86_64.qcow2`) and SSH **public** keys (`ssh-ed25519 AAAA…`) are not secrets and are accepted.
 
 ## The editor
 

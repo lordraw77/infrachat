@@ -4,6 +4,11 @@ All notable changes to InfraChat are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.17.2] - 2026-12-21
+
+### Fixed
+- **“this looks like it contains a secret”** on prompts with a cloud image file name with a date (`CentOS-Stream-GenericCloud-10-20251020.0.x86_64.qcow2`) or an SSH public key (`ssh-ed25519 AAAA…`): neither is taken for a token any more (also in the memory). The message of the prompt editor and of 🪄 make generic now says what looks like a secret (`“password: …”`, or the first 8 characters of the word).
+
 ## [1.17.1] - 2026-12-21
 
 ### Changed

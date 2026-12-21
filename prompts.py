@@ -416,9 +416,11 @@ def prepare(body: dict, old: Optional[dict] = None, *, can_be_private: bool = Tr
     found_vars = variables(text)
     # the defaults and the choices are left out of strip_variables: they are checked on their own
     hidden = [v["default"] or "" for v in found_vars] + [c for v in found_vars for c in v.get("choices") or []]
-    if looks_secret and looks_secret(name, description, strip_variables(text), *hidden):
-        raise ValueError("this looks like it contains a secret (password, token, private key): use a [variable] "
-                         "instead and fill it in when the prompt is used")
+    hint = looks_secret(name, description, strip_variables(text), *hidden) if looks_secret else ""
+    if hint:
+        raise ValueError("this looks like it contains a secret (password, token, private key)"
+                         + (f": {hint}" if isinstance(hint, str) else "")
+                         + ". Use a [variable] instead and fill it in when the prompt is used")
     meta = body.get("variables") if isinstance(body.get("variables"), list) else old.get("variables") or []
     found = merge_metadata(found_vars, meta)
     return {"key": slug(name), "name": name, "text": text, "description": description, "tags": tags, "mode": mode,

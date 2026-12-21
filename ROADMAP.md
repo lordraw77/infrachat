@@ -34,6 +34,7 @@ Effort: **S** (hours), **M** (about a day), **L** (several days).
 
 ## Recently completed
 
+- **1.17.2:** image file names and SSH public keys are no longer taken for secrets; the secret message says what looked like one.
 - **1.17.1:** sidebar with two buttons per row (＋ New, ⚙ Config, 🕘 Audit) and a chat history that scrolls on its own.
 - **1.17.0:** more detailed log (every model call, tool sizes, `INFRACHAT_LOG_LEVEL=debug` with masked previews); ✨ Generate shows the steps and the text as the model writes it, with stop.
 - **1.16.0:** 🪄 make generic: a request for one host becomes a prompt template, without the model; the save check also reads the defaults and choices of the variables.
